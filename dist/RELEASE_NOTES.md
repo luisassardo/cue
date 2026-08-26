@@ -1,3 +1,21 @@
+### Fixed in 3.2.1
+
+**The presenter could lose control of the shared slideshow.** With both windows
+open, advancing in the presenter moved its own counter while the screen your
+audience sees stayed on the same slide.
+
+The cause was a connection budget, not the sync itself. Browsers allow six
+concurrent connections per origin, and every live update stream holds one open.
+Between the presenter (itself plus its two slide previews) and the slideshow
+window (the deck plus annotation), CUE was holding five — leaving one slot to
+share with the decks' own images, so the message announcing the next slide was
+queued and never sent. It went wrong only when both windows were open, which is
+to say only ever in a real workshop.
+
+Each page now shares a single stream, and the presenter drives its own previews
+directly instead of listening to a bus it is publishing to. Five connections
+down to one per window.
+
 **CUE — The HTML Presentation Studio.** A local studio for HTML presentations:
 a library of every deck, inline editing, presenter view, a clean window you can
 screen-share in Zoom/Meet, and one-click PDF export. Nothing is uploaded
