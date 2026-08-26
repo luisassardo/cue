@@ -324,10 +324,16 @@
       e.stopPropagation();                        // keep P/B/E off the deck's nav
     }, true);
 
-    // Remote control from the presenter window.
+    // Remote control from the presenter window. Share the page's single SSE
+    // stream (opened by presenter.js) rather than opening a second one — see
+    // the connection-budget note there.
     try {
-      const es = new EventSource('/api/sync?deck=' + encodeURIComponent(DECK));
-      es.onmessage = (m) => { try { const d = JSON.parse(m.data); if (d.ev && d.id !== clientId) onRemote(d.ev); } catch {} };
+      if (window.__cueBus) {
+        window.__cueBus((d) => { if (d.ev && d.id !== clientId) onRemote(d.ev); });
+      } else {
+        const es = new EventSource('/api/sync?deck=' + encodeURIComponent(DECK));
+        es.onmessage = (m) => { try { const d = JSON.parse(m.data); if (d.ev && d.id !== clientId) onRemote(d.ev); } catch {} };
+      }
     } catch {}
     wake();
   });

@@ -239,10 +239,19 @@
     document.getElementById('cur-n').textContent = index + 1;
     document.getElementById('notes').textContent = notes[index] || '';
   }
+  // The previews are same-origin iframes we created, so we move them by hand.
+  // They used to follow over the SSE bus, which cost a connection each — see
+  // the connection-budget note in presenter.js.
+  function syncPreviews() {
+    for (const f of [cur, nxt]) {
+      try { f.contentWindow && f.contentWindow.__cueFollow && f.contentWindow.__cueFollow(index); } catch {}
+    }
+  }
   function goTo(i) {
     index = Math.max(0, Math.min(i, (total || 1) - 1));
     render();
-    publish();          // drives the preview iframes + any slideshow window
+    syncPreviews();     // the two previews in this window
+    publish();          // any slideshow window, and the deck's own windows
     startTimerOnce();
   }
   function step(dir) {
@@ -256,11 +265,11 @@
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.id === clientId) return;
     if (typeof m.index !== 'number' || !Number.isFinite(m.index)) return;   // annotation event
-    if (m.index !== index) { index = Math.max(0, Math.min(m.index, (total || 1) - 1)); render(); startTimerOnce(); }
+    if (m.index !== index) { index = Math.max(0, Math.min(m.index, (total || 1) - 1)); render(); syncPreviews(); startTimerOnce(); }
   };
   // Re-publish once previews finish loading so late iframes catch up.
-  cur.addEventListener('load', () => setTimeout(publish, 300));
-  nxt.addEventListener('load', () => setTimeout(publish, 300));
+  cur.addEventListener('load', () => setTimeout(() => { syncPreviews(); publish(); }, 300));
+  nxt.addEventListener('load', () => setTimeout(() => { syncPreviews(); publish(); }, 300));
 
   // --- controls
   document.getElementById('prev').addEventListener('click', () => step(-1));

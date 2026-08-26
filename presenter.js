@@ -26,6 +26,38 @@
   const DECK = decodeURIComponent(location.pathname.slice('/files/'.length));
   const clientId = Math.random().toString(36).slice(2);
 
+  // ---------------------------------------------------------------- the bus
+  // ONE SSE stream per page, shared by every script on it. Browsers allow only
+  // six concurrent connections per origin on HTTP/1.1, and an SSE stream holds
+  // one open for as long as the page lives. A presenter window (itself + two
+  // preview iframes) beside a slideshow window (deck + annotation) used to sit
+  // at five, so the POST that publishes the next slide had to fight for the
+  // last slot and would simply never be sent: the presenter's counter moved
+  // while the shared screen stayed put. annotate.js subscribes here instead of
+  // opening a stream of its own.
+  const listeners = new Set();
+  let stream = null;
+  function subscribe(fn) {
+    listeners.add(fn);
+    if (!stream) {
+      stream = new EventSource('/api/sync?deck=' + encodeURIComponent(DECK));
+      stream.onmessage = (ev) => {
+        let m; try { m = JSON.parse(ev.data); } catch { return; }
+        for (const f of listeners) { try { f(m); } catch {} }
+      };
+    }
+    return () => listeners.delete(fn);
+  }
+  window.__cueBus = subscribe;
+
+  // A preview iframe is same-origin with the presenter that created it, so the
+  // presenter calls this directly rather than spending a connection on each.
+  // Defined synchronously: the parent may call before deck-stage has upgraded.
+  const pending = { apply: null, index: null };
+  if (follow) window.__cueFollow = (i) => {
+    if (pending.apply) pending.apply(i); else pending.index = i;
+  };
+
   function publish(index) {
     fetch('/api/sync', {
       method: 'POST',
@@ -40,20 +72,28 @@
     if (!stage) return;
 
     let applyingRemote = false;
-    const es = new EventSource('/api/sync?deck=' + encodeURIComponent(DECK));
-    es.onmessage = (ev) => {
-      let m; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.id === clientId) return;               // ignore our own echo
-      // The stream also carries ephemeral annotation events (handled by
-      // annotate.js) — only slide-position messages belong here.
-      if (typeof m.index !== 'number' || !Number.isFinite(m.index)) return;
-      const want = follow === 'next' ? m.index + 1 : m.index;
+    function applyIndex(index) {
+      const want = follow === 'next' ? index + 1 : index;
       const target = Math.max(0, Math.min(want, stage.length - 1));
       if (target === stage.index) return;
       applyingRemote = true;
       stage.goTo(target);
       applyingRemote = false;
-    };
+    }
+
+    if (follow && window.parent !== window) {
+      // Inside a presenter window: it drives us directly, no stream needed.
+      pending.apply = applyIndex;
+      if (pending.index != null) applyIndex(pending.index);
+    } else {
+      subscribe((m) => {
+        if (m.id === clientId) return;             // ignore our own echo
+        // The stream also carries ephemeral annotation events (handled by
+        // annotate.js) — only slide-position messages belong here.
+        if (typeof m.index !== 'number' || !Number.isFinite(m.index)) return;
+        applyIndex(m.index);
+      });
+    }
 
     if (!follow) {
       // Publish local navigation (but not the initial deep-link 'init', and
