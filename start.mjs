@@ -24,7 +24,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { configDir, confFile, serverFile } from './config.mjs';
+import { serverFile, readDecksFolder, writeDecksFolder, pickFolder } from './config.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEGACY_CONF = path.join(HERE, 'cue.conf');   // pre-3.3 location
@@ -37,53 +37,10 @@ const argPath = args.find((a) => a !== cueFile);
 function isDir(p) { try { return !!p && fs.statSync(p).isDirectory(); } catch { return false; } }
 function isFile(p) { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } }
 
-function readConf() {
-  for (const f of [confFile(), LEGACY_CONF]) {
-    try {
-      const m = fs.readFileSync(f, 'utf8').match(/^\s*DECKS_FOLDER\s*=\s*"?(.*?)"?\s*$/m);
-      if (m) return m[1];
-    } catch { /* next */ }
-  }
-  return null;
-}
+function readConf() { return readDecksFolder([LEGACY_CONF]); }
 function writeConf(dir) {
-  try {
-    fs.mkdirSync(configDir(), { recursive: true });
-    fs.writeFileSync(confFile(),
-      '# CUE — the folder that holds your decks. Edit this path or run with --pick.\n' +
-      'DECKS_FOLDER="' + dir + '"\n');
-  } catch (e) {
-    // Never fatal: CUE still runs, it just asks again next time.
-    console.log('  (Could not remember the decks folder: ' + e.message + ')');
-  }
-}
-
-/** Native folder picker, per platform. Returns a path or null. */
-function pickFolder() {
-  const title = 'Choose the folder that holds your presentations';
-  try {
-    if (process.platform === 'darwin') {
-      const out = execFileSync('osascript', ['-e',
-        `POSIX path of (choose folder with prompt "${title}")`], { encoding: 'utf8' });
-      return out.trim() || null;
-    }
-    if (process.platform === 'win32') {
-      const ps = `Add-Type -AssemblyName System.Windows.Forms
-$d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = "${title}"
-if ($d.ShowDialog() -eq "OK") { Write-Output $d.SelectedPath }`;
-      const out = execFileSync('powershell', ['-NoProfile', '-STA', '-Command', ps], { encoding: 'utf8' });
-      return out.trim() || null;
-    }
-    for (const [bin, a] of [
-      ['zenity', ['--file-selection', '--directory', '--title=' + title]],
-      ['kdialog', ['--getexistingdirectory', process.env.HOME || '.']],
-    ]) {
-      try { return execFileSync(bin, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; }
-      catch { /* try the next one */ }
-    }
-  } catch { /* cancelled or unavailable → fall through */ }
-  return null;
+  // Never fatal: CUE still runs, it just asks again next time.
+  if (!writeDecksFolder(dir)) console.log('  (Could not remember the decks folder.)');
 }
 
 async function askPath() {
@@ -103,7 +60,7 @@ async function resolveDecksFolder() {
   }
   console.log('\n  CUE — The HTML Presentation Studio\n');
   console.log('  Choose the folder that holds your presentations…');
-  let picked = pickFolder();
+  let picked = await pickFolder();
   if (!isDir(picked) && process.stdin.isTTY) picked = await askPath();
   if (!isDir(picked)) {
     // Last resort so CUE always starts: a "CUE Presentations" folder in the
@@ -214,5 +171,5 @@ if (cueFile) {
 }
 setTimeout(() => openBrowser(url), 600);
 console.log('\n  Decks folder: ' + decks);
-console.log('  Change it any time:  node start.mjs --pick');
+console.log('  Change it any time with the folder button in the library.');
 console.log('  Close this window to stop CUE.\n');

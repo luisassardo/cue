@@ -25,28 +25,46 @@ final class Server: ObservableObject {
     @Published var ready = false
     @Published var status = "Starting…"
 
-    /// The workshop folder that holds the decks — decoupled from the tool. It's
-    /// the saved choice (File ▸ Open Workshop Folder…), else the path baked into
-    /// Info.plist at build time, else ~/Desktop.
-    static var workshopFolder: String {
-        get {
+    /// The decks folder lives in CUE's shared settings (cue.conf, read by the
+    /// server), so the app, the library's "Folder…" button and start.mjs all
+    /// agree. This is only a starting suggestion for the server when nothing
+    /// was chosen yet: a folder picked in an older version of the app, or one
+    /// baked into Info.plist by build.sh. Never ~/Desktop: CUE would list
+    /// every HTML file on it. With no suggestion the library asks for a folder.
+    static var suggestedFolder: String? {
+        let candidates = [UserDefaults.standard.string(forKey: "workshopFolder"),
+                          Bundle.main.object(forInfoDictionaryKey: "WorkshopFolder") as? String]
+        for case let c? in candidates {
             var dir: ObjCBool = false
-            if let s = UserDefaults.standard.string(forKey: "workshopFolder"),
-               FileManager.default.fileExists(atPath: s, isDirectory: &dir), dir.boolValue {
-                return s
-            }
-            return defaultFolder
+            if FileManager.default.fileExists(atPath: c, isDirectory: &dir), dir.boolValue { return c }
         }
-        set { UserDefaults.standard.set(newValue, forKey: "workshopFolder") }
+        return nil
     }
 
-    static var defaultFolder: String {
-        var dir: ObjCBool = false
-        if let baked = Bundle.main.object(forInfoDictionaryKey: "WorkshopFolder") as? String,
-           FileManager.default.fileExists(atPath: baked, isDirectory: &dir), dir.boolValue {
-            return baked
-        }
-        return NSHomeDirectory() + "/Desktop"
+    /// Native folder picker; the server switches to the choice and remembers it.
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "CUE only shows the presentations inside the folder you choose."
+        panel.prompt = "Use Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var req = URLRequest(url: URL(string: SERVER_ORIGIN + "/api/folder")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["path": url.path])
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            DispatchQueue.main.async {
+                if (resp as? HTTPURLResponse)?.statusCode == 200 {
+                    self.libraryView?.load(URLRequest(url: URL(string: SERVER_ORIGIN + "/")!))
+                } else {
+                    let a = NSAlert()
+                    a.messageText = "CUE could not use “\(url.lastPathComponent)”."
+                    a.runModal()
+                }
+            }
+        }.resume()
     }
 
     /// The tool's server.mjs — lives next to the app bundle inside the tool
@@ -106,7 +124,6 @@ final class Server: ObservableObject {
     }
 
     private func spawn() {
-        let folder = Server.workshopFolder
         guard let node = findNode() else {
             status = "Node.js not found. Install from nodejs.org, then reopen."; return
         }
@@ -117,10 +134,12 @@ final class Server: ObservableObject {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: node)
         p.arguments = [script]
-        p.currentDirectoryURL = URL(fileURLWithPath: folder)
+        p.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
         var env = ProcessInfo.processInfo.environment
         env["DECK_MANAGER_PORT"] = String(SERVER_PORT)
-        env["DECK_MANAGER_ROOT"] = folder      // decks live here, not next to the tool
+        // The server reads the chosen folder from cue.conf itself.
+        for k in ["CUE_ROOT", "DECK_MANAGER_ROOT", "CUE_DEFAULT_ROOT"] { env.removeValue(forKey: k) }
+        if let s = Server.suggestedFolder { env["CUE_DEFAULT_ROOT"] = s }
         p.environment = env
         do { try p.run() } catch { status = "Could not start server: \(error.localizedDescription)"; return }
         process = p
@@ -348,11 +367,20 @@ struct WebView: NSViewRepresentable {
     }
 }
 
+final class FolderBridge: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        Server.shared.chooseFolder()
+    }
+}
+
 enum WebFactory {
     static func make(coordinator: WebView.Coordinator,
                      configuration: WKWebViewConfiguration? = nil) -> WKWebView {
         let cfg = configuration ?? WKWebViewConfiguration()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        // The library's "Folder…" button asks the app for a native folder panel.
+        cfg.userContentController.removeScriptMessageHandler(forName: "cueChooseFolder")
+        cfg.userContentController.add(FolderBridge(), name: "cueChooseFolder")
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.uiDelegate = coordinator
         wv.navigationDelegate = coordinator
@@ -409,7 +437,7 @@ struct RootView: View {
 struct DeckCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Open Workshop Folder…") { chooseFolder() }.keyboardShortcut("o")
+            Button("Choose Decks Folder…") { Server.shared.chooseFolder() }.keyboardShortcut("o")
             Divider()
             Button("Export Current Deck as PDF…") { forFirstDeck { open("/api/pdf?path=" + q($0)) } }
                 .keyboardShortcut("e")
@@ -457,14 +485,4 @@ struct DeckCommands: Commands {
         }.resume()
     }
 
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Use Folder"
-        if panel.runModal() == .OK, let url = panel.url {
-            Server.workshopFolder = url.path
-            Server.shared.restart()
-        }
-    }
 }

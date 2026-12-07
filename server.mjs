@@ -10,6 +10,9 @@
  *   GET  /files/<path>          any file under the workshop folder; deck HTML
  *                               gets the editing/presenter scripts injected
  *                               on the fly (files on disk stay clean)
+ *   GET  /api/folder            {root, name} — the decks folder (null = none chosen)
+ *   POST /api/folder            {path} → use that folder from now on (remembered)
+ *   POST /api/folder/choose     show the native folder picker, then use the choice
  *   GET  /api/decks             list decks (path, title, slides, mtime, bundled)
  *   GET  /api/slide-templates   slide layout snippets for "New slide…"
  *   GET  /api/notes?path=       speaker notes JSON for a deck
@@ -47,22 +50,22 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unbundle } from './unbundle.mjs';
-import { serverFile } from './config.mjs';
+import { serverFile, readDecksFolder, writeDecksFolder, pickFolder } from './config.mjs';
 import { buildPackage, openPackage, writePackage, PackError, LIMITS as PACK_LIMITS } from './cuepack.mjs';
 
 // DM_DIR = where the tool's own files live (templates, client assets).
-// ROOT   = the decks folder. Decoupled from the tool location via CUE_ROOT so
-//          the tool can live anywhere (e.g. a shared git repo) while the decks
-//          stay wherever the user keeps them. Falls back to the parent dir for
-//          in-place/dev use. DECK_MANAGER_ROOT is the pre-rename name, still
-//          honoured so existing launchers keep working.
+// ROOT   = the decks folder. CUE only lists and touches what is inside it.
+//          Chosen by the person (start.mjs, the Mac app, or "Change folder…"
+//          in the library) and remembered in cue.conf (config.mjs). CUE_ROOT
+//          (or the pre-rename DECK_MANAGER_ROOT) sets it for this run;
+//          CUE_DEFAULT_ROOT is used only when nothing was chosen yet. With
+//          none of these, the library asks for a folder.
 const DM_DIR = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(
-  process.env.CUE_ROOT || process.env.DECK_MANAGER_ROOT || path.resolve(DM_DIR, '..'));
+let ROOT = null;          // set by setRoot(); null until a folder is chosen
 const PORT = Number(process.env.CUE_PORT || process.env.DECK_MANAGER_PORT || 4321);
 // Backups live with the decks (in ROOT), never inside the tool folder, so the
 // tool's git repo stays free of deck content.
-const BACKUPS = path.join(ROOT, '.cue-backups');
+let BACKUPS = null;
 const MAX_BACKUPS = 20;            // most recent backups kept per deck…
 const BACKUP_DAYS = 30;            // …plus the last one of each of these days
 const BACKUP_MIN_GAP_MS = 5 * 60 * 1000; // autosave runs every few hundred ms;
@@ -73,19 +76,6 @@ const RECEIVED_DIR = 'Received';
 let VERSION = '0.0.0';
 try { VERSION = JSON.parse(fs.readFileSync(path.join(DM_DIR, 'package.json'), 'utf8')).version || VERSION; } catch {}
 
-// One-time migration of the pre-rename data folders. Renaming is atomic and
-// only runs when the new name is still free, so it can never merge or clobber.
-for (const [from, to] of [
-  ['.deck-manager-backups', '.cue-backups'],
-  ['.deck-manager-trash', '.cue-trash'],
-  ['.deck-manager.json', '.cue.json'],
-]) {
-  const src = path.join(ROOT, from);
-  const dst = path.join(ROOT, to);
-  if (fs.existsSync(src) && !fs.existsSync(dst)) {
-    try { fs.renameSync(src, dst); console.log('Migrated ' + from + ' → ' + to); } catch {}
-  }
-}
 const SCAN_SKIP = new Set(['ref', 'deck-manager', 'CUE', 'node_modules', 'uploads', 'assets']);
 
 const MIME = {
@@ -102,8 +92,9 @@ const MIME = {
 
 /** Resolve a client-supplied relative path, refusing anything outside ROOT. */
 function safePath(rel) {
-  const p = path.resolve(ROOT, rel);
-  if (p !== ROOT && !p.startsWith(ROOT + path.sep)) throw new HttpError(400, 'Path outside workshop folder');
+  const base = root();
+  const p = path.resolve(base, rel);
+  if (p !== base && !p.startsWith(base + path.sep)) throw new HttpError(400, 'Path outside workshop folder');
   return p;
 }
 
@@ -172,7 +163,7 @@ function guard(req) {
 // Hidden decks are pure library metadata in ROOT/.cue.json — hiding
 // never touches the deck's files, so the TRAINING folder stays exactly as the
 // user organized it.
-const META_FILE = () => path.join(ROOT, '.cue.json');
+const META_FILE = () => path.join(root(), '.cue.json');
 
 function readMeta() {
   try { return JSON.parse(fs.readFileSync(META_FILE(), 'utf8')) || {}; } catch { return {}; }
@@ -186,6 +177,53 @@ async function setHidden(rel, hidden) {
   meta.hidden = [...set].sort();
   await fsp.writeFile(META_FILE(), JSON.stringify(meta, null, 2) + '\n');
   return { hidden: !!hidden };
+}
+
+
+// ------------------------------------------------------------------ folder
+
+/** The decks folder, or a 409 the library turns into "choose a folder". */
+function root() {
+  if (!ROOT) throw new HttpError(409, 'Choose the folder that holds your presentations first.');
+  return ROOT;
+}
+
+/** Switch to another decks folder. CUE only ever looks inside this folder. */
+function setRoot(dir) {
+  ROOT = path.resolve(dir);
+  BACKUPS = path.join(ROOT, '.cue-backups');
+  // One-time migration of the pre-rename data folders. Renaming is atomic and
+  // only runs when the new name is still free, so it can never merge or clobber.
+  for (const [from, to] of [
+    ['.deck-manager-backups', '.cue-backups'],
+    ['.deck-manager-trash', '.cue-trash'],
+    ['.deck-manager.json', '.cue.json'],
+  ]) {
+    const src = path.join(ROOT, from);
+    const dst = path.join(ROOT, to);
+    if (fs.existsSync(src) && !fs.existsSync(dst)) {
+      try { fs.renameSync(src, dst); console.log('Migrated ' + from + ' → ' + to); } catch {}
+    }
+  }
+  inbox.clear();
+  writeServerInfo();
+  console.log('Managing: ' + ROOT);
+}
+
+function isDirSync(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
+
+/** Use `dir` as the decks folder from now on, and remember it. */
+function useFolder(dir) {
+  if (typeof dir !== 'string' || !dir.trim()) throw new HttpError(400, 'No folder given');
+  const abs = path.resolve(dir.trim());
+  if (!isDirSync(abs)) throw new HttpError(400, 'That folder does not exist');
+  setRoot(abs);
+  writeDecksFolder(abs);
+  return folderInfo();
+}
+
+function folderInfo() {
+  return { root: ROOT, name: ROOT ? (path.basename(ROOT) || ROOT) : null };
 }
 
 // ------------------------------------------------------------------ decks
@@ -215,6 +253,7 @@ function isExternalDeck(txt) {
 }
 
 async function findDecks() {
+  if (!ROOT) return [];   // no folder chosen yet
   const out = [];
   const hid = hiddenSet();
   async function walk(dir, depth) {
@@ -236,7 +275,7 @@ async function findDecks() {
         // A bundled file whose import folder already exists is redundant —
         // the editable folder version represents it in the library.
         if (bundled && fs.existsSync(p.replace(/\.html$/i, ''))) continue;
-        const rel = path.relative(ROOT, p);
+        const rel = path.relative(root(), p);
         const title = bundled
           ? e.name.replace(/\.html$/i, '')
           : ((txt.match(/<title>([^<]*)<\/title>/i) || [])[1] || e.name.replace(/\.html$/i, '')).trim();
@@ -251,14 +290,14 @@ async function findDecks() {
           slides: (bundled || external) ? null : countSlides(txt),
           bundled,
           external,
-          group: path.relative(ROOT, path.dirname(unit.target)) || '',
+          group: path.relative(root(), path.dirname(unit.target)) || '',
           hidden: hid.has(rel),
           mtime: st.mtimeMs,
         });
       }
     }
   }
-  await walk(ROOT, 0);
+  await walk(root(), 0);
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
@@ -281,7 +320,7 @@ function extractNotes(txt) {
 // ------------------------------------------------------------------ save
 
 async function backup(file) {
-  const rel = path.relative(ROOT, file).replace(/[/\\]/g, '__');
+  const rel = path.relative(root(), file).replace(/[/\\]/g, '__');
   const dir = path.join(BACKUPS, rel);
   await fsp.mkdir(dir, { recursive: true });
   let names = (await fsp.readdir(dir)).filter((f) => f.endsWith('.html')).sort();
@@ -352,7 +391,7 @@ function retitle(txt, name) {
 
 async function newDeck(name) {
   name = sanitizeName(name);
-  const dir = path.join(ROOT, name);
+  const dir = path.join(root(), name);
   if (fs.existsSync(dir)) throw new HttpError(409, 'A folder named "' + name + '" already exists');
   await copyDir(path.join(DM_DIR, 'templates', 'new-deck'), dir);
   const src = path.join(dir, 'deck.html');
@@ -360,7 +399,7 @@ async function newDeck(name) {
   const txt = retitle(await fsp.readFile(src, 'utf8'), name);
   await fsp.writeFile(dst, txt);
   await fsp.unlink(src);
-  return { path: path.relative(ROOT, dst) };
+  return { path: path.relative(root(), dst) };
 }
 
 /** The movable unit for a deck: its containing folder when the deck is the
@@ -378,7 +417,7 @@ const ASSET_DIR_NAMES = new Set(['assets', 'asset', 'images', 'img', 'fonts', 'm
 
 function deckUnit(file) {
   const dir = path.dirname(file);
-  if (dir === ROOT) return { target: file, ownsDir: false };
+  if (dir === root()) return { target: file, ownsDir: false };
   const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !e.name.startsWith('.'));
   const htmlCount = entries.filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.html')).length;
   const others = entries.filter((e) => !(e.isFile() && e.name.toLowerCase().endsWith('.html')));
@@ -408,7 +447,7 @@ async function duplicateDeck(rel, name) {
     await fsp.copyFile(file, dst);
   }
   await fsp.writeFile(dst, retitle(await fsp.readFile(dst, 'utf8'), name));
-  return { path: path.relative(ROOT, dst) };
+  return { path: path.relative(root(), dst) };
 }
 
 async function renameDeck(rel, name) {
@@ -429,22 +468,22 @@ async function renameDeck(rel, name) {
     await fsp.rename(file, dst);
   }
   await fsp.writeFile(dst, retitle(await fsp.readFile(dst, 'utf8'), name));
-  return { path: path.relative(ROOT, dst) };
+  return { path: path.relative(root(), dst) };
 }
 
 /** Delete a deck by moving it to ROOT/.cue-trash (reversible — the
  *  user can restore it from there or empty it). */
 async function deleteDeck(rel) {
   const file = safePath(rel);
-  if (file === ROOT) throw new HttpError(400, 'Invalid target');
+  if (file === root()) throw new HttpError(400, 'Invalid target');
   const { target } = deckUnit(file);
-  if (target === ROOT) throw new HttpError(400, 'Invalid target');
-  const trash = path.join(ROOT, '.cue-trash');
+  if (target === root()) throw new HttpError(400, 'Invalid target');
+  const trash = path.join(root(), '.cue-trash');
   await fsp.mkdir(trash, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = path.join(trash, stamp + '__' + path.basename(target));
   await fsp.rename(target, dest);
-  return { trashed: path.relative(ROOT, dest) };
+  return { trashed: path.relative(root(), dest) };
 }
 
 /** Move a deck (its unit — folder-with-assets or single file) into a group
@@ -458,7 +497,7 @@ async function moveDeck(rel, folder) {
   }
   const file = safePath(rel);
   const { target, ownsDir } = deckUnit(file);
-  const destDir = folder ? safePath(folder) : ROOT;
+  const destDir = folder ? safePath(folder) : root();
   if (path.dirname(target) === destDir) return { path: rel };   // already there
   const dest = path.join(destDir, path.basename(target));
   if (fs.existsSync(dest)) throw new HttpError(409, '"' + path.basename(target) + '" already exists in ' + (folder || 'the top level'));
@@ -466,14 +505,14 @@ async function moveDeck(rel, folder) {
   const srcDir = path.dirname(target);
   await fsp.rename(target, dest);
   // A wrapper/category folder left empty by the move is noise — drop it.
-  if (srcDir !== ROOT) {
+  if (srcDir !== root()) {
     try {
       const left = (await fsp.readdir(srcDir)).filter((f) => f !== '.DS_Store');
       if (!left.length) await fsp.rm(srcDir, { recursive: true });
     } catch {}
   }
   const newFile = ownsDir ? path.join(dest, path.basename(file)) : dest;
-  return { path: path.relative(ROOT, newFile) };
+  return { path: path.relative(root(), newFile) };
 }
 
 /** Save an uploaded image (base64) into assets/ next to the deck file and
@@ -730,7 +769,7 @@ function inboxSummary(id) {
     bytes: files.reduce((n, f) => n + f.data.length, 0),
     warnings,
     destination: folder.split(path.sep).join('/'),
-    exists: fs.existsSync(path.join(ROOT, folder)),
+    exists: fs.existsSync(path.join(root(), folder)),
   };
 }
 
@@ -745,7 +784,7 @@ async function installPackage(id, mode) {
   let dest = safePath(folder);
   if (fs.existsSync(dest)) {
     if (mode === 'replace') {
-      const trash = path.join(ROOT, '.cue-trash');
+      const trash = path.join(root(), '.cue-trash');
       await fsp.mkdir(trash, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       await fsp.rename(dest, path.join(trash, stamp + '__' + path.basename(dest)));
@@ -762,7 +801,7 @@ async function installPackage(id, mode) {
     throw e;
   }
   inbox.delete(id);
-  return { path: path.relative(ROOT, path.join(dest, ...manifest.deck.split('/'))).split(path.sep).join('/') };
+  return { path: path.relative(root(), path.join(dest, ...manifest.deck.split('/'))).split(path.sep).join('/') };
 }
 
 // ----------------------------------------------------------------- serve
@@ -830,6 +869,7 @@ const server = http.createServer(async (req, res) => {
         return await serveFile(res, safePath(p.slice('/files/'.length)),
           { inject: !u.searchParams.has('raw'), printFix: u.searchParams.has('print') });
       }
+      if (p === '/api/folder') return json(res, 200, folderInfo());
       if (p === '/api/decks') return json(res, 200, await findDecks());
       if (p === '/api/slide-templates') return json(res, 200, await slideTemplates());
       if (p === '/api/notes') {
@@ -852,6 +892,11 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       if (p === '/api/sync') { syncPublish(body.deck || '', body.index | 0, body.id || ''); return json(res, 200, { ok: true }); }
       if (p === '/api/cue') { cuePublish(body.deck || '', body.ev || {}, body.id || ''); return json(res, 200, { ok: true }); }
+      if (p === '/api/folder') return json(res, 200, useFolder(body.path));
+      if (p === '/api/folder/choose') {
+        const picked = await pickFolder();
+        return json(res, 200, picked ? useFolder(picked) : { ...folderInfo(), cancelled: true });
+      }
       if (p === '/api/save') return json(res, 200, await saveDeck(body.path, body.stage, body.notes, body.baseMtime));
       if (p === '/api/inbox/install') return json(res, 200, await installPackage(body.id, body.mode));
       if (p === '/api/inbox/discard') { inbox.delete(String(body.id || '')); return json(res, 200, { ok: true }); }
@@ -867,7 +912,7 @@ const server = http.createServer(async (req, res) => {
         const outDir = path.join(path.dirname(file), path.basename(file, '.html'));
         if (fs.existsSync(outDir)) throw new HttpError(409, 'Folder "' + path.basename(outDir) + '" already exists');
         const r = unbundle(file, outDir);
-        return json(res, 200, { path: path.relative(ROOT, r.outFile) });
+        return json(res, 200, { path: path.relative(root(), r.outFile) });
       }
     }
     json(res, 404, { error: 'Not found' });
@@ -879,20 +924,35 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log('CUE running at http://localhost:' + PORT);
-  console.log('Managing: ' + ROOT);
+function writeServerInfo() {
+  if (!server.listening) return;
   // Let a second launch find this one (see start.mjs). Best effort.
   const info = serverFile();
   try {
     fs.mkdirSync(path.dirname(info), { recursive: true });
     fs.writeFileSync(info, JSON.stringify({ port: PORT, pid: process.pid, root: ROOT }) + '\n');
-    const forget = () => {
-      try { if (JSON.parse(fs.readFileSync(info, 'utf8')).pid === process.pid) fs.unlinkSync(info); } catch {}
-    };
-    process.on('exit', forget);
-    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
   } catch {}
+}
+
+{
+  const envRoot = process.env.CUE_ROOT || process.env.DECK_MANAGER_ROOT;
+  const saved = readDecksFolder();
+  const fallback = process.env.CUE_DEFAULT_ROOT;
+  if (envRoot) setRoot(envRoot);
+  else if (saved && isDirSync(saved)) setRoot(saved);
+  else if (fallback && isDirSync(fallback)) { setRoot(fallback); writeDecksFolder(ROOT); }
+  else console.log('No decks folder chosen yet — the library will ask for one.');
+}
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log('CUE running at http://localhost:' + PORT);
+  writeServerInfo();
+  const info = serverFile();
+  const forget = () => {
+    try { if (JSON.parse(fs.readFileSync(info, 'utf8')).pid === process.pid) fs.unlinkSync(info); } catch {}
+  };
+  process.on('exit', forget);
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
 });
 
 export { server };

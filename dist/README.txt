@@ -15,8 +15,9 @@ START IT
 
 The first time, CUE asks which folder holds your presentations — point it at
 your decks folder (it can be anywhere, on a synced drive too). It remembers the
-choice in your user settings (cue.conf). To change it later, start CUE with
---pick.
+choice in your user settings (cue.conf). CUE only shows the presentations
+inside that folder. To change it later, click the folder button at the top of
+the library (or start CUE with --pick).
 
 CUE opens in your browser. Closing the terminal/console window stops it.
 

@@ -28,12 +28,19 @@ export function waitFor(proc, text, ms = 10000) {
   });
 }
 
-export async function startServer() {
+/** The parent environment minus anything that would pick a decks folder. */
+function clean(env) {
+  const e = { ...env };
+  for (const k of ['CUE_ROOT', 'DECK_MANAGER_ROOT', 'CUE_DEFAULT_ROOT', 'CUE_PICK_FOLDER']) delete e[k];
+  return e;
+}
+
+export async function startServer({ noRoot = false, env = {} } = {}) {
   const root = tmpDir('decks');
   const config = tmpDir('config');
   const port = await freePort();
   const proc = spawn(process.execPath, [path.join(REPO, 'server.mjs')], {
-    env: { ...process.env, CUE_ROOT: root, CUE_PORT: String(port), CUE_CONFIG_DIR: config },
+    env: { ...clean(process.env), ...(noRoot ? {} : { CUE_ROOT: root }), CUE_PORT: String(port), CUE_CONFIG_DIR: config, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   await waitFor(proc, 'CUE running');

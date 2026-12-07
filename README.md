@@ -41,11 +41,13 @@ full-bleed window you can screen-share on its own:
 
 ## Your decks live wherever you want
 
-The tool is decoupled from your presentations. Point it at any folder of decks
-via the `CUE_ROOT` environment variable (browser mode) or **File ▸
-Open Workshop Folder…** (native app). It scans that folder for HTML decks and
-lists them — just drop a deck's `.html` (ideally in its own subfolder with its
-assets) into the folder and refresh.
+The tool is decoupled from your presentations. You choose one decks folder
+and CUE only shows the presentations inside it (and its subfolders), so each
+person organizes their decks however they like. The first time, CUE asks for
+the folder; change it any time with the **📁 folder button** at the top of the
+library (or **File ▸ Choose Decks Folder…** in the Mac app). Just drop a deck's
+`.html` (ideally in its own subfolder with its assets) into the folder and
+refresh. `CUE_ROOT` sets the folder for one run (scripts, tests).
 
 The library groups decks by their folder, with a section per folder — so you
 can organise by course, language, or topic. Each card has a **Move…** action
@@ -187,7 +189,7 @@ standalone (no server, no editing chrome).
 `CUE.app` (SwiftUI + WKWebView) with `swiftc` — no Xcode project. It
 spawns the Node server (found next to the app), shows the library, and opens
 Slideshow/Presenter as individual native windows (each shareable on its own in
-Zoom). **File ▸ Open Workshop Folder…** re-points it at a different decks
+Zoom). **File ▸ Choose Decks Folder…** re-points it at a different decks
 folder. Needs Node installed (found automatically in the usual locations).
 Quitting the app stops the server.
 

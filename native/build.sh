@@ -22,8 +22,8 @@ BUNDLE="$APP/Contents"
 [ -f cue.conf ] && source ./cue.conf
 
 # The folder that holds your decks (baked into the app as its default; you can
-# still change it at runtime via File ▸ Open Workshop Folder…). Override with
-# env or cue.conf. Empty ⇒ the app defaults to ~/Desktop on first run.
+# still change it at runtime via File ▸ Choose Decks Folder…). Override with
+# env or cue.conf. Empty ⇒ the app asks for a folder on first run.
 : ${WORKSHOP_DIR:=""}
 
 # Signing identity. Empty ⇒ ad-hoc sign (runs locally; other Macs need it signed
@@ -63,7 +63,7 @@ if [ -n "$WORKSHOP_DIR" ]; then
     /usr/libexec/PlistBuddy -c "Add :WorkshopFolder string $WORKSHOP_DIR" "$BUNDLE/Info.plist"
     echo "▸ Decks folder: $WORKSHOP_DIR"
 else
-    echo "▸ No WORKSHOP_DIR set — app will default to ~/Desktop (change via File ▸ Open Workshop Folder…)"
+    echo "▸ No WORKSHOP_DIR set — the library asks for a decks folder on first run"
 fi
 
 # Optional icon.
