@@ -1,4 +1,4 @@
-### 3.4.1
+### 3.4.2
 
 **The Mac app is signed and notarized by Apple**, so it opens with a double-click
 on any Mac, with no trip to System Settings.

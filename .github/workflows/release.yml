@@ -28,7 +28,7 @@ jobs:
   # app is ad-hoc signed and Mac users must allow it once in System Settings.
   #   MACOS_CERTIFICATE           base64 of the "Developer ID Application" .p12
   #   MACOS_CERTIFICATE_PASSWORD  the password chosen when exporting the .p12
-  #   MACOS_SIGN_IDENTITY         e.g. Developer ID Application: Your Name (TEAMID)
+  #   (MACOS_SIGN_IDENTITY is no longer needed: the identity is read from the .p12)
   #   APPLE_ID                    the Apple ID email of the developer account
   #   APPLE_TEAM_ID               the 10-character Team ID
   #   APPLE_APP_PASSWORD          an app-specific password from account.apple.com
@@ -56,6 +56,15 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
+          # Sign by the certificate's SHA-1 rather than its name, so a small
+          # difference in the typed MACOS_SIGN_IDENTITY can't break the build.
+          security find-identity -v -p codesigning "$KC"
+          SIGN_ID=$(security find-identity -v -p codesigning "$KC" | awk '/Developer ID Application/ {print $2; exit}')
+          if [ -z "$SIGN_ID" ]; then
+            echo "::error::The .p12 in MACOS_CERTIFICATE holds no 'Developer ID Application' certificate with its private key. Export that certificate (not 'Apple Development' or 'Apple Distribution') from Keychain Access as .p12."
+            exit 1
+          fi
+          echo "SIGN_ID=$SIGN_ID" >> "$GITHUB_ENV"
 
       - name: Resolve version
         id: v
@@ -89,9 +98,8 @@ jobs:
           lipo -info native/CUE.app/Contents/MacOS/CUE
 
       - name: Sign the app (Developer ID when configured, else ad-hoc)
-        env:
-          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
+          IDENTITY="$SIGN_ID"
           APP=native/CUE.app
           if [ "$HAS_SIGNING" = "true" ]; then
             # Inside out: the bundled Node (with the JIT entitlements V8
@@ -114,12 +122,11 @@ jobs:
       - name: Sign, notarize and staple the disk image
         if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
         env:
-          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          codesign --force --timestamp --sign "$IDENTITY" CUE-macOS.dmg
+          codesign --force --timestamp --sign "$SIGN_ID" CUE-macOS.dmg
           xcrun notarytool submit CUE-macOS.dmg --wait --timeout 30m \
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
           xcrun stapler staple CUE-macOS.dmg
