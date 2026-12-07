@@ -1,6 +1,6 @@
 {
   "name": "cue",
-  "version": "3.4.2",
+  "version": "3.5.0",
   "description": "CUE — The HTML Presentation Studio",
   "private": true,
   "type": "module",

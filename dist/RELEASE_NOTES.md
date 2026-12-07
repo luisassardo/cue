@@ -1,3 +1,13 @@
+### New in 3.5 — your decks folder, and only that
+
+**CUE only shows the presentations inside the folder you choose** (and its
+subfolders), so each instructor organizes their decks however they like.
+The first time, CUE asks for the folder. Change it any time with the 📁 folder
+button at the top of the library, or *File ▸ Choose Decks Folder…* in the Mac
+app; CUE switches right away, without restarting.
+
+The Mac app no longer scans your whole Desktop when no folder was chosen.
+
 ### 3.4.2
 
 **The Mac app is signed and notarized by Apple**, so it opens with a double-click

@@ -17,6 +17,11 @@
   h1 { font-size:21px; font-weight:600; letter-spacing:-.025em; }
   .count { font-family:var(--cue-mono); font-size:12px; color:var(--cue-ink-3); }
   .grow { flex:1; }
+  header .cue-btn:disabled { opacity:.4; cursor:default; }
+  .folder-btn { max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .choose { text-align:center; padding:90px 20px; color:var(--cue-ink-2); }
+  .choose h2 { font-size:22px; font-weight:600; color:var(--cue-ink); margin-bottom:10px; }
+  .choose p { max-width:520px; margin:0 auto 22px; line-height:1.5; }
 
   main { padding:8px 44px 90px; max-width:1560px; margin:0 auto; }
   .cue-sect:first-child { margin-top:30px; }
@@ -106,11 +111,17 @@
   <h1>CUE</h1>
   <span class="count" id="root-label">…</span>
   <span class="grow"></span>
+  <button class="cue-btn folder-btn" id="folder-btn" title="CUE only shows the presentations inside this folder. Click to choose another one.">Folder…</button>
   <button class="cue-btn" id="import-deck" title="Open a .cue file someone shared with you">Import…</button>
   <input type="file" id="import-file" accept=".cue" hidden>
   <button class="cue-btn" id="new-deck">New deck</button>
 </header>
 <main>
+  <div class="choose" id="choose" hidden>
+    <h2>Choose the folder with your presentations</h2>
+    <p>CUE only shows the presentations inside the folder you choose, including its subfolders. Organize them however you like.</p>
+    <button class="cue-btn cue-act--primary" id="choose-btn">Choose folder…</button>
+  </div>
   <div id="groups"></div>
   <div id="dropnew">Drop here to move into a new folder</div>
   <div class="empty" id="empty" hidden>No presentations found in this folder yet.</div>
@@ -368,8 +379,36 @@ async function dropMove(d, folder) {
   catch (e) { toast(e.message, true); }
 }
 
+let folder = { root: null, name: null };
+function showFolder() {
+  const btn = document.getElementById('folder-btn');
+  btn.textContent = folder.root ? '📁 ' + folder.name : 'Choose folder…';
+  btn.title = folder.root
+    ? 'CUE only shows the presentations inside ' + folder.root + '. Click to choose another folder.'
+    : 'Choose the folder that holds your presentations.';
+  document.getElementById('choose').hidden = !!folder.root;
+  for (const id of ['new-deck', 'import-deck']) document.getElementById(id).disabled = !folder.root;
+}
+
+async function chooseFolder() {
+  // In the Mac app, the app shows its own folder panel and reloads the library.
+  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cueChooseFolder;
+  if (bridge) { bridge.postMessage(null); return; }
+  toast('Choose a folder in the window that just opened…');
+  try {
+    const r = await api('/api/folder/choose', {});
+    if (r.cancelled) { toast('Kept ' + (r.name || 'no folder')); return; }
+    toast('Now showing ' + r.name);
+    load();
+  } catch (e) { toast(e.message, true); }
+}
+document.getElementById('folder-btn').addEventListener('click', chooseFolder);
+document.getElementById('choose-btn').addEventListener('click', chooseFolder);
+
 async function load() {
   try {
+    folder = await api('/api/folder');
+    showFolder();
     const decks = await api('/api/decks');
     const visible = decks.filter((d) => !d.hidden);
     document.getElementById('root-label').textContent =
@@ -439,7 +478,8 @@ async function load() {
       frag.append(h, wrap);
     }
     groupsEl.replaceChildren(frag);
-    document.getElementById('empty').hidden = decks.length > 0;
+    document.getElementById('empty').hidden = decks.length > 0 || !folder.root;
+    if (!folder.root) groupsEl.replaceChildren();
   } catch (e) { toast(e.message, true); }
 }
 

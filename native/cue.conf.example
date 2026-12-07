@@ -1,8 +1,8 @@
 # Copy to cue.conf (gitignored) and edit for your machine.
 
-# Folder that holds your decks. Baked into the app as its default; you can still
-# change it at runtime via File ▸ Open Workshop Folder…. Leave empty to have the
-# app default to ~/Desktop on first run.
+# Folder that holds your decks. Baked into the app as a first-run suggestion,
+# used only until a folder is chosen; change it at runtime with the library's
+# folder button or File ▸ Choose Decks Folder…. Leave empty to have the app ask.
 WORKSHOP_DIR="$HOME/Desktop/Decks"
 
 # Code-signing identity. "-" = ad-hoc (runs on this Mac only). For a signed app
