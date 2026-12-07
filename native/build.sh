@@ -34,11 +34,26 @@ echo "▸ Compiling CueApp.swift …"
 rm -rf "$APP"
 mkdir -p "$BUNDLE/MacOS" "$BUNDLE/Resources"
 
-swiftc -parse-as-library -O \
-    -o "$BUNDLE/MacOS/CUE" \
-    CueApp.swift
+# Universal binary: Apple Silicon and Intel Macs. Set ARCHS="arm64" (or
+# x86_64) for a quicker single-architecture build.
+ARCHS=(${=ARCHS:-arm64 x86_64})
+SLICES=()
+for A in $ARCHS; do
+    swiftc -parse-as-library -O -target "$A-apple-macos13.0" \
+        -o "$BUNDLE/MacOS/CUE-$A" CueApp.swift
+    SLICES+=("$BUNDLE/MacOS/CUE-$A")
+done
+lipo -create -output "$BUNDLE/MacOS/CUE" $SLICES
+rm -f $SLICES
 
 cp Info.plist "$BUNDLE/Info.plist"
+
+# Version comes from package.json (the single source of truth).
+VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ../package.json | head -1)
+if [ -n "$VERSION" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$BUNDLE/Info.plist"
+    echo "▸ Version $VERSION"
+fi
 
 # Bake the decks folder into the bundle's Info.plist so the signed app opens it
 # by default — WITHOUT an external symlink (a symlink to an absolute path outside

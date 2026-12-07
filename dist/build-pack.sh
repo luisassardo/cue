@@ -9,18 +9,14 @@
 set -e
 cd "$(dirname "$0")/.."          # repo root
 ROOT="$(pwd)"
-VERSION="${1:-$(date +%Y.%m.%d)}"
+VERSION="${1:-$(node -p "require('./package.json').version")}"
 STAGE="$(mktemp -d)/CUE"
 OUT="$ROOT/dist/CUE-portable.zip"
 
 mkdir -p "$STAGE"
 
 # --- the tool itself -------------------------------------------------------
-cp server.mjs start.mjs library.html cue.css edit-mode.js external-mode.js \
-   presenter.js presenter.html annotate.js translate.html \
-   unbundle.mjs cue-doctor.mjs AUTHORING.md LICENSE "$STAGE/"
-cp -R templates "$STAGE/templates"
-mkdir -p "$STAGE/brand" && cp -R brand/icons "$STAGE/brand/icons"
+node dist/copy-files.mjs "$STAGE"         # the list lives in dist/files.txt
 
 # --- launchers + docs ------------------------------------------------------
 cp "dist/Start CUE (macOS).command" "dist/Start CUE (Windows).bat" \

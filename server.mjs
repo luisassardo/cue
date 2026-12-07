@@ -46,6 +46,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unbundle } from './unbundle.mjs';
+import { serverFile } from './config.mjs';
 
 // DM_DIR = where the tool's own files live (templates, client assets).
 // ROOT   = the decks folder. Decoupled from the tool location via CUE_ROOT so
@@ -60,7 +61,13 @@ const PORT = Number(process.env.CUE_PORT || process.env.DECK_MANAGER_PORT || 432
 // Backups live with the decks (in ROOT), never inside the tool folder, so the
 // tool's git repo stays free of deck content.
 const BACKUPS = path.join(ROOT, '.cue-backups');
-const MAX_BACKUPS = 20;
+const MAX_BACKUPS = 20;            // most recent backups kept per deck…
+const BACKUP_DAYS = 30;            // …plus the last one of each of these days
+const BACKUP_MIN_GAP_MS = 5 * 60 * 1000; // autosave runs every few hundred ms;
+                                   // one backup per 5 minutes of editing
+
+let VERSION = '0.0.0';
+try { VERSION = JSON.parse(fs.readFileSync(path.join(DM_DIR, 'package.json'), 'utf8')).version || VERSION; } catch {}
 
 // One-time migration of the pre-rename data folders. Renaming is atomic and
 // only runs when the new name is still free, so it can never merge or clobber.
@@ -112,16 +119,48 @@ function json(res, status, obj) {
   res.end(body);
 }
 
-async function readBody(req) {
+async function readRaw(req, limit) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > 50 * 1024 * 1024) throw new HttpError(413, 'Body too large');
+    if (size > limit) throw new HttpError(413, 'Body too large');
     chunks.push(c);
   }
-  const raw = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req) {
+  const raw = (await readRaw(req, 50 * 1024 * 1024)).toString('utf8');
   try { return raw ? JSON.parse(raw) : {}; } catch { throw new HttpError(400, 'Invalid JSON'); }
+}
+
+// ---------------------------------------------------------------- guard
+
+// The server only ever talks to CUE's own pages on this machine. Every
+// request must name this server as its Host (defeats DNS rebinding), and
+// anything coming from another site is refused: browsers mark such requests
+// with Sec-Fetch-Site / Origin, and a page elsewhere cannot send the JSON
+// content type without a CORS preflight, which this server never grants.
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+const isLocalHost = (h) => LOCAL_HOSTS.some((n) => h === n + ':' + PORT);
+const isLocalOrigin = (o) => LOCAL_HOSTS.some((n) => o === 'http://' + n + ':' + PORT);
+
+function guard(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!isLocalHost(host)) throw new HttpError(403, 'Forbidden');
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') throw new HttpError(403, 'Cross-site request refused');
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !isLocalOrigin(String(origin).toLowerCase())) {
+      throw new HttpError(403, 'Cross-site request refused');
+    }
+    const type = String(req.headers['content-type'] || '').toLowerCase();
+    if (!type.startsWith('application/json')) {
+      throw new HttpError(415, 'Unsupported content type');
+    }
+  }
 }
 
 // ------------------------------------------------------------ hidden decks
@@ -241,17 +280,39 @@ async function backup(file) {
   const rel = path.relative(ROOT, file).replace(/[/\\]/g, '__');
   const dir = path.join(BACKUPS, rel);
   await fsp.mkdir(dir, { recursive: true });
+  let names = (await fsp.readdir(dir)).filter((f) => f.endsWith('.html')).sort();
+  // Autosave fires every few hundred milliseconds while editing. Backing up
+  // each save would cycle the whole history in a minute, so take at most one
+  // backup per BACKUP_MIN_GAP_MS.
+  if (names.length) {
+    try {
+      const st = await fsp.stat(path.join(dir, names[names.length - 1]));
+      if (Date.now() - st.mtimeMs < BACKUP_MIN_GAP_MS) return;
+    } catch {}
+  }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   await fsp.copyFile(file, path.join(dir, stamp + '.html'));
-  const old = (await fsp.readdir(dir)).filter((f) => f.endsWith('.html')).sort();
-  for (const f of old.slice(0, Math.max(0, old.length - MAX_BACKUPS))) {
-    await fsp.unlink(path.join(dir, f));
-  }
+  names.push(stamp + '.html');
+  // Keep the newest MAX_BACKUPS, plus the newest backup of each of the last
+  // BACKUP_DAYS days, so yesterday's version survives a busy editing session.
+  const keep = new Set(names.slice(-MAX_BACKUPS));
+  const days = new Map();
+  for (const n of names) days.set(n.slice(0, 10), n);   // later wins per day
+  [...days.keys()].sort().slice(-BACKUP_DAYS).forEach((d) => keep.add(days.get(d)));
+  for (const n of names) if (!keep.has(n)) await fsp.unlink(path.join(dir, n)).catch(() => {});
 }
 
 /** Replace the slide region (and optionally speaker notes) in a deck file. */
-async function saveDeck(rel, stage, notes) {
+async function saveDeck(rel, stage, notes, baseMtime) {
   const file = safePath(rel);
+  // Refuse to overwrite changes made elsewhere since the editor loaded the
+  // deck (another window, another person on a synced folder, a text editor).
+  if (typeof baseMtime === 'number') {
+    const st = await fsp.stat(file);
+    if (Math.abs(st.mtimeMs - baseMtime) > 1) {
+      throw new HttpError(409, 'This deck was changed somewhere else. Reload to see the latest version.');
+    }
+  }
   let txt = await fsp.readFile(file, 'utf8');
   if (isBundle(txt)) throw new HttpError(400, 'Bundled decks are read-only — import them first');
   const open = txt.match(/<deck-stage\b[^>]*>/i);
@@ -272,7 +333,7 @@ async function saveDeck(rel, stage, notes) {
     }
   }
   await fsp.writeFile(file, txt);
-  return { slides: countSlides(txt) };
+  return { slides: countSlides(txt), mtime: (await fsp.stat(file)).mtimeMs };
 }
 
 // ------------------------------------------------------- deck management
@@ -492,16 +553,37 @@ function syncPublish(deck, index, id) {
 
 // -------------------------------------------------------------- PDF export
 
-const BROWSER_CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-];
+// Chromium-based browsers that can print a deck to PDF headlessly, per OS.
+function browserCandidates() {
+  if (process.platform === 'darwin') {
+    return ['Google Chrome', 'Brave Browser', 'Microsoft Edge', 'Chromium']
+      .flatMap((n) => ['/Applications/' + n + '.app/Contents/MacOS/' + n,
+        path.join(os.homedir(), 'Applications', n + '.app', 'Contents', 'MacOS', n)]);
+  }
+  if (process.platform === 'win32') {
+    const roots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
+      .filter(Boolean);
+    return roots.flatMap((r) => [
+      path.join(r, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(r, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(r, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(r, 'Chromium', 'Application', 'chrome.exe'),
+    ]);
+  }
+  // Linux and the rest: whatever is on PATH, plus the usual Snap/Flatpak spots.
+  const names = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser',
+    'microsoft-edge', 'microsoft-edge-stable', 'brave-browser'];
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  return [...dirs.flatMap((d) => names.map((n) => path.join(d, n))), '/snap/bin/chromium'];
+}
 let _browser;
 function findBrowser() {
   if (_browser !== undefined) return _browser;
-  _browser = BROWSER_CANDIDATES.find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } }) || null;
+  if (process.env.CUE_BROWSER) return (_browser = process.env.CUE_BROWSER);
+  _browser = browserCandidates().find((p) => {
+    try { fs.accessSync(p, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK); return fs.statSync(p).isFile(); }
+    catch { return false; }
+  }) || null;
   return _browser;
 }
 
@@ -518,15 +600,22 @@ async function exportPdf(res, rel) {
   const title = (txt.match(/<title>([^<]*)<\/title>/i) || [])[1] || path.basename(file, '.html');
   const url = 'http://127.0.0.1:' + PORT + '/files/' +
     rel.split(path.sep).map(encodeURIComponent).join('/') + '?raw=1&print=1';
-  const tmp = path.join(os.tmpdir(), 'deck-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.pdf');
-  const profile = path.join(os.tmpdir(), 'deck-pdf-profile');
+  // A private, throw-away profile and output folder per export.
+  const work = await fsp.mkdtemp(path.join(os.tmpdir(), 'cue-pdf-'));
+  const tmp = path.join(work, 'deck.pdf');
+  const profile = path.join(work, 'profile');
+  const cleanup = () => setTimeout(() => fsp.rm(work, { recursive: true, force: true }).catch(() => {}), 1500);
 
   await new Promise((resolve, reject) => {
     const args = [
-      '--headless=old', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
+      // Plain --headless: Chrome 132+ refuses --headless=old.
+      '--headless', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
       '--no-pdf-header-footer', '--virtual-time-budget=6000',
       '--user-data-dir=' + profile,
-      '--print-to-pdf=' + tmp, url,
+      '--print-to-pdf=' + tmp,
+      // Chrome refuses to start as root without this (Linux containers).
+      ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+      url,
     ];
     const child = spawn(browser, args, { stdio: 'ignore' });
     let done = false;
@@ -549,10 +638,10 @@ async function exportPdf(res, rel) {
     const killer = setTimeout(() => finish(fs.existsSync(tmp) ? null
       : new HttpError(500, 'PDF render timed out')), 30000);
     child.on('error', (e) => finish(e));
-  });
+  }).catch((e) => { cleanup(); throw e; });
 
-  const buf = await fsp.readFile(tmp);
-  fsp.unlink(tmp).catch(() => {});
+  let buf;
+  try { buf = await fsp.readFile(tmp); } finally { cleanup(); }
   const safeTitle = title.trim().replace(/[/\\:*?"<>|]/g, '-') || 'deck';
   // HTTP headers only allow Latin-1: deck titles with em dashes/accents made
   // writeHead throw ("Invalid character in header content"). Send an ASCII
@@ -571,8 +660,8 @@ async function exportPdf(res, rel) {
 
 /** Inject client script(s) before </body>. deck-stage decks get the full
  *  editor + presenter; external decks get only a minimal "back to library" bar. */
-function injectScripts(txt, srcs) {
-  const tags = srcs.map((s) => `<script src="${s}" defer></script>`).join('') + '\n';
+function injectScripts(txt, srcs, prefix = '') {
+  const tags = prefix + srcs.map((s) => `<script src="${s}" defer></script>`).join('') + '\n';
   const at = txt.lastIndexOf('</body>');
   return at >= 0 ? txt.slice(0, at) + tags + txt.slice(at) : txt + tags;
 }
@@ -595,7 +684,9 @@ async function serveFile(res, file, { inject = false, printFix = false } = {}) {
     let txt = await fsp.readFile(file, 'utf8');
     if (inject) {
       if (isDeckHtml(txt) && !isBundle(txt)) {
-        txt = injectScripts(txt, ['/__dm/edit-mode.js', '/__dm/presenter.js', '/__dm/annotate.js']);
+        txt = injectScripts(txt, ['/__dm/edit-mode.js', '/__dm/presenter.js', '/__dm/annotate.js'],
+          // The editor sends this back on save so changes made elsewhere are not overwritten.
+          '<script>window.__cueMtime=' + JSON.stringify(st.mtimeMs) + '</script>');
       } else if (isExternalDeck(txt)) {
         txt = injectScripts(txt, ['/__dm/external-mode.js']);
       }
@@ -612,10 +703,13 @@ async function serveFile(res, file, { inject = false, printFix = false } = {}) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const u = new URL(req.url, 'http://localhost');
-  const p = decodeURIComponent(u.pathname);
   try {
+    guard(req);
+    let u, p;
+    try { u = new URL(req.url, 'http://localhost'); p = decodeURIComponent(u.pathname); }
+    catch { throw new HttpError(400, 'Bad request'); }
     if (req.method === 'GET') {
+      if (p === '/api/ping') return json(res, 200, { app: 'cue', version: VERSION, root: ROOT });
       if (p === '/' || p === '/index.html') return await serveFile(res, path.join(DM_DIR, 'library.html'));
       if (p.startsWith('/__dm/')) {
         const rel = p.slice('/__dm/'.length);
@@ -640,7 +734,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       if (p === '/api/sync') { syncPublish(body.deck || '', body.index | 0, body.id || ''); return json(res, 200, { ok: true }); }
       if (p === '/api/cue') { cuePublish(body.deck || '', body.ev || {}, body.id || ''); return json(res, 200, { ok: true }); }
-      if (p === '/api/save') return json(res, 200, await saveDeck(body.path, body.stage, body.notes));
+      if (p === '/api/save') return json(res, 200, await saveDeck(body.path, body.stage, body.notes, body.baseMtime));
       if (p === '/api/new-deck') return json(res, 200, await newDeck(body.name));
       if (p === '/api/duplicate-deck') return json(res, 200, await duplicateDeck(body.path, body.name));
       if (p === '/api/rename-deck') return json(res, 200, await renameDeck(body.path, body.name));
@@ -660,6 +754,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     const status = err instanceof HttpError ? err.status : 500;
     if (status === 500) console.error(err);
+    if (res.headersSent) { try { res.end(); } catch {} return; }
     json(res, status, { error: err.message });
   }
 });
@@ -667,4 +762,17 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log('CUE running at http://localhost:' + PORT);
   console.log('Managing: ' + ROOT);
+  // Let a second launch find this one (see start.mjs). Best effort.
+  const info = serverFile();
+  try {
+    fs.mkdirSync(path.dirname(info), { recursive: true });
+    fs.writeFileSync(info, JSON.stringify({ port: PORT, pid: process.pid, root: ROOT }) + '\n');
+    const forget = () => {
+      try { if (JSON.parse(fs.readFileSync(info, 'utf8')).pid === process.pid) fs.unlinkSync(info); } catch {}
+    };
+    process.on('exit', forget);
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
+  } catch {}
 });
+
+export { server };

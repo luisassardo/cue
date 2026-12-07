@@ -1,3 +1,28 @@
+### New in 3.3 — ready to hand to other instructors
+
+**The installers work out of the box.** The macOS app in the `.dmg` now finds
+its own server (it looked outside the app and failed to start), and it runs
+on Intel Macs as well as Apple Silicon. The Linux `.deb` no longer stops on
+first launch: CUE keeps its settings in your user folder
+(`~/Library/Application Support/CUE`, `%APPDATA%\CUE`, `~/.config/cue`)
+instead of next to the program. The library logo now ships in every package.
+
+**Safer local server.** Other web pages open in your browser can no longer
+rename, move, overwrite or delete your decks through CUE, and a malformed
+address can no longer stop CUE in the middle of a session.
+
+**PDF export everywhere.** CUE finds Chrome, Edge, Brave or Chromium on
+Windows and Linux too, and works with current Chrome (which dropped the old
+headless mode).
+
+**Your edits are safer.** Backups are taken every 5 minutes while you edit
+(the last 20, plus one per day for 30 days) instead of on every keystroke-save,
+and CUE refuses to overwrite a deck that was changed somewhere else since you
+opened it.
+
+**One CUE at a time.** Starting CUE while it is already running opens the
+running one.
+
 ### Fixed in 3.2.1
 
 **The presenter could lose control of the shared slideshow.** With both windows

@@ -34,26 +34,30 @@ jobs:
         env:
           GITHUB_REF_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
 
-      - name: Build the app
+      - name: Build the app (universal, Apple Silicon + Intel)
         run: |
           cd native
           # Unsigned in CI unless a Developer ID is configured (see below).
           SIGN_IDENTITY="-" WORKSHOP_DIR="" ./build.sh
 
-      - name: Bundle the Node runtime
+      - name: Bundle the Node runtime (universal)
         run: |
-          ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo x64)
-          curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-darwin-${ARCH}.tar.gz" | tar xz
-          cp "node-v${NODE_VERSION}-darwin-${ARCH}/bin/node" native/CUE.app/Contents/Resources/node
+          for A in arm64 x64; do
+            curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-darwin-${A}.tar.gz" | tar xz
+          done
+          lipo -create -output native/CUE.app/Contents/Resources/node \
+            "node-v${NODE_VERSION}-darwin-arm64/bin/node" "node-v${NODE_VERSION}-darwin-x64/bin/node"
           chmod +x native/CUE.app/Contents/Resources/node
+          lipo -info native/CUE.app/Contents/Resources/node
 
       - name: Copy the tool into the bundle
+        run: node dist/copy-files.mjs native/CUE.app/Contents/Resources
+
+      - name: Check the app finds its server
         run: |
-          R=native/CUE.app/Contents/Resources
-          cp server.mjs start.mjs library.html cue.css edit-mode.js external-mode.js \
-             presenter.js presenter.html annotate.js translate.html \
-             unbundle.mjs cue-doctor.mjs AUTHORING.md "$R/"
-          cp -R templates "$R/templates"
+          test -f native/CUE.app/Contents/Resources/server.mjs
+          test -x native/CUE.app/Contents/Resources/node
+          lipo -info native/CUE.app/Contents/MacOS/CUE
 
       - name: Re-sign (ad-hoc; a Developer ID is used when secrets are present)
         run: |
@@ -80,11 +84,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path stage/CUE | Out-Null
-          Copy-Item server.mjs,start.mjs,library.html,cue.css,edit-mode.js,external-mode.js,`
-                    presenter.js,presenter.html,annotate.js,translate.html,`
-                    unbundle.mjs,cue-doctor.mjs,AUTHORING.md,LICENSE stage/CUE
-          Copy-Item -Recurse templates stage/CUE/templates
-          Copy-Item -Recurse brand/icons stage/CUE/icons
+          node dist/copy-files.mjs stage/CUE
           Copy-Item dist/README.txt stage/CUE/README.txt
 
           Invoke-WebRequest "https://nodejs.org/dist/v$env:NODE_VERSION/node-v$env:NODE_VERSION-win-x64.zip" -OutFile node.zip
@@ -121,11 +121,8 @@ jobs:
       - name: Assemble with a bundled runtime
         run: |
           mkdir -p stage/opt/cue
-          cp server.mjs start.mjs library.html cue.css edit-mode.js external-mode.js \
-             presenter.js presenter.html annotate.js translate.html \
-             unbundle.mjs cue-doctor.mjs \
-             AUTHORING.md LICENSE dist/README.txt stage/opt/cue/
-          cp -R templates stage/opt/cue/templates
+          node dist/copy-files.mjs stage/opt/cue
+          cp dist/README.txt stage/opt/cue/
           curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" | tar xJ
           cp "node-v${NODE_VERSION}-linux-x64/bin/node" stage/opt/cue/node
           chmod +x stage/opt/cue/node

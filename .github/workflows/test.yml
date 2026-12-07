@@ -1,0 +1,36 @@
+name: Tests
+
+# Smoke tests on the three systems instructors use, plus a compile check of
+# the macOS app. Runs on every push to main and every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ['22']
+        include:
+          - os: ubuntu-latest
+            node: '18'      # the oldest Node the portable zip supports
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - run: node --test
+
+  mac-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build CUE.app (universal, ad-hoc signed)
+        run: cd native && SIGN_IDENTITY="-" WORKSHOP_DIR="" ./build.sh
+      - name: Check it is universal
+        run: |
+          lipo -info native/CUE.app/Contents/MacOS/CUE | grep -q arm64
+          lipo -info native/CUE.app/Contents/MacOS/CUE | grep -q x86_64
