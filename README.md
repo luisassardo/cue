@@ -112,8 +112,11 @@ extracts them into an editable folder (the original file is untouched).
   Notes are stored as `data-speaker-notes` on the slide, so they travel
   with it when you reorder or duplicate.
 - Every change is **saved to the HTML file automatically** ("Saved ✓" pill,
-  bottom right). The last 20 versions of each deck are kept in a
-  `.cue-backups` folder next to your decks.
+  bottom right). While you edit, a backup is taken at most every
+  5 minutes into a `.cue-backups` folder next to your decks: the last 20 are
+  kept, plus the last one of each day for 30 days. If the file was changed
+  elsewhere since you opened it (another window, a colleague on a synced
+  folder), CUE stops saving and asks you to reload instead of overwriting.
 
 For bigger layout/design changes, edit the deck's HTML directly (or ask
 Claude Code) — the file is plain HTML, one `<section>` per slide.
@@ -138,13 +141,25 @@ mirrors it — and you can also arrow through the slideshow window directly.
 Sync runs through the server, so it works across separate windows, browsers,
 and the native app's windows alike.
 
+## Settings and safety
+
+CUE remembers the decks folder in your user settings folder
+(`~/Library/Application Support/CUE` on macOS, `%APPDATA%\CUE` on Windows,
+`~/.config/cue` on Linux), never next to the program, so installed copies in
+read-only places work. The server only listens on `127.0.0.1` and refuses
+requests that come from other web sites, so a page open in your browser can't
+touch your decks.
+
+Run the smoke tests with `node --test` (Node 18 or newer).
+
 ## PDF export
 
 Click **PDF** on a library card, the **⤓ PDF** toolbar button, or the native
 app's **File ▸ Export Current Deck as PDF…**. The server renders the deck with
-headless Chrome/Brave — one 1920×1080 page per slide, fonts intact. If no
-Chromium-based browser is installed it falls back to the browser's
-Print → Save as PDF dialog.
+headless Chrome, Edge, Brave or Chromium (on macOS, Windows and Linux) — one
+1920×1080 page per slide, fonts intact. If none is installed it falls back to
+the browser's Print → Save as PDF dialog. Set `CUE_BROWSER` to point at a
+specific browser.
 
 Decks remain fully portable: double-clicking the deck's `.html` file plays it
 standalone (no server, no editing chrome).
@@ -177,6 +192,9 @@ correctly with no network at all — the same rule `AUTHORING.md` sets for decks
 | `edit-mode.js` | editing layer injected into decks served via the manager |
 | `presenter.js` / `presenter.html` | presenter view, slideshow window, cross-window sync (SSE) |
 | `unbundle.mjs` | import claude.ai single-file bundles (also a CLI) |
+| `config.mjs` | where per-user settings live on each OS |
+| `dist/files.txt` | the one list of files every package ships |
+| `test/` | smoke tests (`node --test`) |
 | `templates/` | new-deck starter + slide layout gallery |
 | `native/` | SwiftUI `CUE.app` + `build.sh` |
 | `cue.css` | shared design tokens and components for every CUE surface |

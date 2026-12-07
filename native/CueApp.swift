@@ -53,6 +53,10 @@ final class Server: ObservableObject {
     /// folder (…/CUE/native/CUE.app → …/CUE/server.mjs),
     /// independent of where the decks are.
     static var serverScript: String {
+        // Release builds (the .dmg) carry the tool inside the bundle's
+        // Resources, next to the bundled Node runtime.
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("server.mjs").path,
+           FileManager.default.fileExists(atPath: res) { return res }
         let bundled = URL(fileURLWithPath: Bundle.main.bundlePath)
             .deletingLastPathComponent()   // native/
             .deletingLastPathComponent()   // tool root

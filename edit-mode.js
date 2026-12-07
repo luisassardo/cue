@@ -40,12 +40,12 @@
     const pill = el('div', { id: 'dm-pill' });
     document.body.appendChild(pill);
     let pillTimer;
-    function status(kind, msg) {
+    function status(kind, msg, sticky) {
       pill.dataset.kind = kind;
       pill.textContent = msg;
       pill.setAttribute('data-on', '');
       clearTimeout(pillTimer);
-      if (kind !== 'saving') pillTimer = setTimeout(() => pill.removeAttribute('data-on'), 1800);
+      if (kind !== 'saving' && !sticky) pillTimer = setTimeout(() => pill.removeAttribute('data-on'), 1800);
     }
 
     function slides() {
@@ -74,23 +74,41 @@
       }).join('\n\n');
     }
 
+    // The file's modification time when this page loaded (set by the server).
+    // Sent with every save so changes made elsewhere — another window, a
+    // colleague on a synced folder — are never silently overwritten.
+    let baseMtime = typeof window.__cueMtime === 'number' ? window.__cueMtime : undefined;
+    let conflict = false;
     let saveTimer;
+    let inFlight = Promise.resolve();
     function save() {
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(async () => {
-        status('saving', 'Saving…');
-        try {
-          const r = await fetch('/api/save', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: DECK_PATH, stage: serialize() }),
-          });
-          if (!r.ok) throw new Error((await r.json()).error || r.statusText);
-          status('ok', 'Saved ✓');
-        } catch (e) {
-          console.error('[cue] save failed:', e);
-          status('err', 'Save failed — ' + e.message);
-        }
+      if (conflict) return;
+      saveTimer = setTimeout(() => {
+        // One save at a time, so each carries the mtime the previous returned.
+        inFlight = inFlight.then(async () => {
+          if (conflict) return;
+          status('saving', 'Saving…');
+          try {
+            const r = await fetch('/api/save', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: DECK_PATH, stage: serialize(), baseMtime }),
+            });
+            const data = await r.json().catch(() => ({}));
+            if (r.status === 409) {
+              conflict = true;
+              status('err', 'Changed elsewhere — not saved. Reload to get the latest version.', true);
+              return;
+            }
+            if (!r.ok) throw new Error(data.error || r.statusText);
+            if (typeof data.mtime === 'number') baseMtime = data.mtime;
+            status('ok', 'Saved ✓');
+          } catch (e) {
+            console.error('[cue] save failed:', e);
+            status('err', 'Save failed — ' + e.message);
+          }
+        });
       }, 350);
     }
 

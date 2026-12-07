@@ -1,0 +1,22 @@
+# The files that make up an installed CUE. Every package (portable zip,
+# .dmg, Windows zip, Linux tarball/.deb) copies exactly this list, so a new
+# file only has to be added here. Directories are copied recursively.
+server.mjs
+start.mjs
+config.mjs
+unbundle.mjs
+cue-doctor.mjs
+package.json
+library.html
+presenter.html
+translate.html
+cue.css
+edit-mode.js
+external-mode.js
+presenter.js
+annotate.js
+AUTHORING.md
+LICENSE
+templates
+brand/icons
+brand/cue.ico

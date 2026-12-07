@@ -1,0 +1,13 @@
+{
+  "name": "cue",
+  "version": "3.3.0",
+  "description": "CUE — The HTML Presentation Studio",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18.17" },
+  "scripts": {
+    "start": "node start.mjs",
+    "test": "node --test"
+  }
+}

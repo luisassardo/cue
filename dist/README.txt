@@ -15,8 +15,8 @@ START IT
 
 The first time, CUE asks which folder holds your presentations — point it at
 your decks folder (it can be anywhere, on a synced drive too). It remembers the
-choice in cue.conf. To change it later, start CUE with --pick, or just edit
-cue.conf.
+choice in your user settings (cue.conf). To change it later, start CUE with
+--pick.
 
 CUE opens in your browser. Closing the terminal/console window stops it.
 
@@ -45,8 +45,9 @@ WHAT YOU CAN DO
               It drives the Slideshow window automatically.
   PDF         one page per slide, fonts intact.
 
-Every change saves straight into the deck's .html file, and the last 20 versions
-of each deck are kept in a .cue-backups folder next to your decks.
+Every change saves straight into the deck's .html file. While you edit, a backup
+is taken every 5 minutes into a .cue-backups folder next to your decks (the last
+20, plus one per day for 30 days).
 
 
 MAKING NEW DECKS
