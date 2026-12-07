@@ -23,10 +23,39 @@ env:
 
 jobs:
   # ------------------------------------------------------------------ macOS
+  # Signed with your Developer ID and notarized by Apple when these repository
+  # secrets exist (Settings ▸ Secrets and variables ▸ Actions); otherwise the
+  # app is ad-hoc signed and Mac users must allow it once in System Settings.
+  #   MACOS_CERTIFICATE           base64 of the "Developer ID Application" .p12
+  #   MACOS_CERTIFICATE_PASSWORD  the password chosen when exporting the .p12
+  #   MACOS_SIGN_IDENTITY         e.g. Developer ID Application: Your Name (TEAMID)
+  #   APPLE_ID                    the Apple ID email of the developer account
+  #   APPLE_TEAM_ID               the 10-character Team ID
+  #   APPLE_APP_PASSWORD          an app-specific password from account.apple.com
   macos:
     runs-on: macos-latest
+    env:
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_APP_PASSWORD != '' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Import the Developer ID certificate
+        if: env.HAS_SIGNING == 'true'
+        env:
+          CERT: ${{ secrets.MACOS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
 
       - name: Resolve version
         id: v
@@ -59,16 +88,42 @@ jobs:
           test -x native/CUE.app/Contents/Resources/node
           lipo -info native/CUE.app/Contents/MacOS/CUE
 
-      - name: Re-sign (ad-hoc; a Developer ID is used when secrets are present)
+      - name: Sign the app (Developer ID when configured, else ad-hoc)
+        env:
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          codesign --force --deep --sign - native/CUE.app
-          codesign --verify --strict native/CUE.app
+          APP=native/CUE.app
+          if [ "$HAS_SIGNING" = "true" ]; then
+            # Inside out: the bundled Node (with the JIT entitlements V8
+            # needs under the hardened runtime), then the app itself.
+            OPTS=(--force --options runtime --timestamp --sign "$IDENTITY")
+            codesign "${OPTS[@]}" --entitlements native/node.entitlements "$APP/Contents/Resources/node"
+            codesign "${OPTS[@]}" "$APP/Contents/MacOS/CUE"
+            codesign "${OPTS[@]}" "$APP"
+          else
+            codesign --force --deep --sign - "$APP"
+          fi
+          codesign --verify --strict --verbose=2 "$APP"
 
       - name: Make the disk image
         run: |
           mkdir -p dmg && cp -R native/CUE.app dmg/ && ln -s /Applications dmg/Applications
           cp dist/README.txt dmg/"Read me first.txt"
           hdiutil create -volname "CUE" -srcfolder dmg -ov -format UDZO CUE-macOS.dmg
+
+      - name: Sign, notarize and staple the disk image
+        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          codesign --force --timestamp --sign "$IDENTITY" CUE-macOS.dmg
+          xcrun notarytool submit CUE-macOS.dmg --wait --timeout 30m \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          xcrun stapler staple CUE-macOS.dmg
+          spctl -a -vv -t open --context context:primary-signature CUE-macOS.dmg
 
       - uses: actions/upload-artifact@v4
         with: { name: CUE-macOS, path: CUE-macOS.dmg }

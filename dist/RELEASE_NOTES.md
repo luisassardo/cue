@@ -1,3 +1,8 @@
+### 3.4.1
+
+**The Mac app is signed and notarized by Apple**, so it opens with a double-click
+on any Mac, with no trip to System Settings.
+
 ### New in 3.4 — share decks with other instructors
 
 **Share a deck as one file.** On any card, *··· ▸ Share as .cue file* saves
