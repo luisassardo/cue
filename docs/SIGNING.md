@@ -1,7 +1,7 @@
 # Signing and notarizing the macOS app
 
 Release builds (`.github/workflows/release.yml`) sign `CUE.app` with your
-Developer ID and have Apple notarize the `.dmg` when six repository secrets
+Developer ID and have Apple notarize the `.dmg` when five repository secrets
 exist. Without them the app is ad-hoc signed and every Mac user has to allow
 it once under System Settings ▸ Privacy & Security ▸ Open Anyway.
 
@@ -20,7 +20,6 @@ it once under System Settings ▸ Privacy & Security ▸ Open Anyway.
 | --- | --- |
 | `MACOS_CERTIFICATE` | output of `base64 -i DeveloperID.p12 \| pbcopy` |
 | `MACOS_CERTIFICATE_PASSWORD` | the `.p12` password |
-| `MACOS_SIGN_IDENTITY` | `Developer ID Application: Your Name (TEAMID)` — see `security find-identity -v -p codesigning` |
 | `APPLE_ID` | your Apple Developer account email |
 | `APPLE_TEAM_ID` | the 10-character Team ID (developer.apple.com ▸ Membership) |
 | `APPLE_APP_PASSWORD` | the app-specific password from step 2 |
@@ -28,10 +27,12 @@ it once under System Settings ▸ Privacy & Security ▸ Open Anyway.
 ## Releasing
 
 ```
-git tag v3.4.1 && git push origin v3.4.1
+git tag v3.4.2 && git push origin v3.4.2
 ```
 
-The macOS job imports the certificate into a temporary keychain, signs the
+The macOS job imports the certificate into a temporary keychain, picks the
+"Developer ID Application" identity from it by its SHA-1 (an old
+`MACOS_SIGN_IDENTITY` secret is ignored), signs the
 bundled Node runtime (with `native/node.entitlements`, which V8 needs under
 the hardened runtime) and the app, then signs, notarizes and staples the
 `.dmg`. Notarization usually takes a few minutes.
