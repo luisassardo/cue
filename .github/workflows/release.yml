@@ -135,7 +135,7 @@ jobs:
       - name: Debian package
         run: |
           V="${{ steps.v.outputs.version }}"
-          mkdir -p pkg/DEBIAN pkg/opt pkg/usr/bin pkg/usr/share/applications
+          mkdir -p pkg/DEBIAN pkg/opt pkg/usr/bin pkg/usr/share/applications pkg/usr/share/mime/packages
           cp -R stage/opt/cue pkg/opt/cue
           ln -s /opt/cue/cue pkg/usr/bin/cue
           for s in 16 24 32 48 64 128 256 512; do
@@ -148,11 +148,27 @@ jobs:
           Name=CUE
           GenericName=HTML Presentation Studio
           Comment=Build, present and export HTML presentations
-          Exec=/opt/cue/cue
+          Exec=/opt/cue/cue %f
           Icon=cue
           Terminal=false
           Categories=Office;Presentation;
+          MimeType=application/x-cue-deck;
           EOF
+          # .cue files open in CUE when double-clicked.
+          cat > pkg/usr/share/mime/packages/cue.xml <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+            <mime-type type="application/x-cue-deck">
+              <comment>CUE presentation</comment>
+              <sub-class-of type="application/zip"/>
+              <glob pattern="*.cue"/>
+              <icon name="cue"/>
+            </mime-type>
+          </mime-info>
+          EOF
+          printf '#!/bin/sh\nset -e\nupdate-mime-database /usr/share/mime >/dev/null 2>&1 || true\nupdate-desktop-database /usr/share/applications >/dev/null 2>&1 || true\n' > pkg/DEBIAN/postinst
+          cp pkg/DEBIAN/postinst pkg/DEBIAN/postrm
+          chmod 755 pkg/DEBIAN/postinst pkg/DEBIAN/postrm
           cat > pkg/DEBIAN/control <<EOF
           Package: cue
           Version: ${V}

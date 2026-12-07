@@ -5,9 +5,10 @@
  *   node start.mjs                 use the saved decks folder (asks on first run)
  *   node start.mjs "/path/decks"   use (and remember) that folder
  *   node start.mjs --pick          re-ask for the folder
+ *   node start.mjs "Deck.cue"      open a shared deck package (import it)
  *
- * If CUE is already running it is reused: the browser opens on it instead of
- * a second copy starting. Otherwise it picks a
+ * If CUE is already running it is reused: the browser opens on it, and a .cue
+ * is handed to it, instead of a second copy starting. Otherwise it picks a
  * free port, starts the server and opens the browser.
  *
  * The decks folder is remembered in the per-user settings folder (config.mjs),
@@ -29,9 +30,12 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEGACY_CONF = path.join(HERE, 'cue.conf');   // pre-3.3 location
 const argv = process.argv.slice(2);
 const repick = argv.includes('--pick');
-const argPath = argv.find((a) => !a.startsWith('-'));
+const args = argv.filter((a) => !a.startsWith('-'));
+const cueFile = args.find((a) => /\.cue$/i.test(a) && isFile(a));
+const argPath = args.find((a) => a !== cueFile);
 
 function isDir(p) { try { return !!p && fs.statSync(p).isDirectory(); } catch { return false; } }
+function isFile(p) { try { return !!p && fs.statSync(p).isFile(); } catch { return false; } }
 
 function readConf() {
   for (const f of [confFile(), LEGACY_CONF]) {
@@ -146,23 +150,68 @@ async function runningServer() {
   } catch { return null; }
 }
 
+/** Hand a .cue to a running CUE; returns the library URL that shows it. */
+async function sendToRunning(base, file) {
+  const r = await fetch(base.replace('localhost', '127.0.0.1') + '/api/inbox', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-CUE-Filename': encodeURIComponent(path.basename(file)),
+    },
+    body: fs.readFileSync(file),
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return base + '/?inbox=' + encodeURIComponent(data.id);
+}
+
+/** Windows: let double-clicking a .cue open it in this copy of CUE. Per-user
+ *  registry keys only (no admin rights), refreshed on every start so the
+ *  association follows the folder if CUE is moved. */
+function associateOnWindows() {
+  if (process.platform !== 'win32') return;
+  const cmd = `"${process.execPath}" "${path.join(HERE, 'start.mjs')}" "%1"`;
+  const icon = path.join(HERE, 'brand', 'cue.ico');
+  const keys = [
+    ['HKCU\\Software\\Classes\\.cue', '', 'CUE.Deck'],
+    ['HKCU\\Software\\Classes\\CUE.Deck', '', 'CUE presentation'],
+    ['HKCU\\Software\\Classes\\CUE.Deck\\shell\\open\\command', '', cmd],
+  ];
+  if (fs.existsSync(icon)) keys.push(['HKCU\\Software\\Classes\\CUE.Deck\\DefaultIcon', '', icon]);
+  for (const [k, , v] of keys) {
+    try { execFileSync('reg', ['add', k, '/ve', '/d', v, '/f'], { stdio: 'ignore' }); } catch { /* not fatal */ }
+  }
+}
+
 // ------------------------------------------------------------------ main
 
 const running = await runningServer();
 if (running) {
+  let url = running;
+  if (cueFile) {
+    try { url = await sendToRunning(running, cueFile); }
+    catch (e) { console.log('  Could not open ' + cueFile + ': ' + e.message); }
+  }
   console.log('\n  CUE is already running — opening it.\n');
-  openBrowser(running);
+  openBrowser(url);
   process.exit(0);
 }
 
 const decks = await resolveDecksFolder();
 writeConf(decks);
+associateOnWindows();
 const port = await freePort(Number(process.env.CUE_PORT) || 4321);
 process.env.CUE_ROOT = decks;
 process.env.CUE_PORT = String(port);
 
-await import('./server.mjs');            // starts listening; logs its own banner
-const url = 'http://localhost:' + port;
+const srv = await import('./server.mjs');   // starts listening; logs its own banner
+let url = 'http://localhost:' + port;
+if (cueFile) {
+  try {
+    const staged = srv.stagePackage(fs.readFileSync(cueFile), path.basename(cueFile));
+    url += '/?inbox=' + encodeURIComponent(staged.id);
+  } catch (e) { console.log('  Could not open ' + cueFile + ': ' + e.message); }
+}
 setTimeout(() => openBrowser(url), 600);
 console.log('\n  Decks folder: ' + decks);
 console.log('  Change it any time:  node start.mjs --pick');

@@ -43,10 +43,12 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unbundle } from './unbundle.mjs';
 import { serverFile } from './config.mjs';
+import { buildPackage, openPackage, writePackage, PackError, LIMITS as PACK_LIMITS } from './cuepack.mjs';
 
 // DM_DIR = where the tool's own files live (templates, client assets).
 // ROOT   = the decks folder. Decoupled from the tool location via CUE_ROOT so
@@ -65,6 +67,8 @@ const MAX_BACKUPS = 20;            // most recent backups kept per deck…
 const BACKUP_DAYS = 30;            // …plus the last one of each of these days
 const BACKUP_MIN_GAP_MS = 5 * 60 * 1000; // autosave runs every few hundred ms;
                                    // one backup per 5 minutes of editing
+// Decks that arrive as .cue packages are installed here (under ROOT).
+const RECEIVED_DIR = 'Received';
 
 let VERSION = '0.0.0';
 try { VERSION = JSON.parse(fs.readFileSync(path.join(DM_DIR, 'package.json'), 'utf8')).version || VERSION; } catch {}
@@ -157,7 +161,7 @@ function guard(req) {
       throw new HttpError(403, 'Cross-site request refused');
     }
     const type = String(req.headers['content-type'] || '').toLowerCase();
-    if (!type.startsWith('application/json')) {
+    if (!type.startsWith('application/json') && !type.startsWith('application/octet-stream')) {
       throw new HttpError(415, 'Unsupported content type');
     }
   }
@@ -656,6 +660,111 @@ async function exportPdf(res, rel) {
   res.end(buf);
 }
 
+// ------------------------------------------------------- .cue packages
+
+/** Download a deck as a .cue package another CUE can import. */
+async function exportCue(res, rel) {
+  const file = safePath(rel);
+  const txt = await fsp.readFile(file, 'utf8');
+  if (isBundle(txt)) throw new HttpError(400, 'Import this deck before sharing it');
+  const title = ((txt.match(/<title>([^<]*)<\/title>/i) || [])[1] || path.basename(file, '.html')).trim();
+  const { ownsDir } = deckUnit(file);
+  let pkg;
+  try {
+    pkg = buildPackage(file, { ownsDir, title, slides: countSlides(txt), cueVersion: VERSION });
+  } catch (e) {
+    if (e instanceof PackError) throw new HttpError(e.status, e.message);
+    throw e;
+  }
+  const safeTitle = title.replace(/[/\\:*?"<>|]/g, '-') || 'deck';
+  const ascii = safeTitle.replace(/[^\x20-\x7E]/g, '-');
+  res.writeHead(200, {
+    'Content-Type': 'application/x-cue-deck',
+    'Content-Length': pkg.buffer.length,
+    'Cache-Control': 'no-store',
+    'Content-Disposition': 'attachment; filename="' + ascii + '.cue"; ' +
+      "filename*=UTF-8''" + encodeURIComponent(safeTitle + '.cue'),
+  });
+  res.end(pkg.buffer);
+}
+
+// Packages waiting for the person to confirm: they are verified on arrival
+// (upload, drag-and-drop, or a double-clicked .cue handed over by start.mjs or
+// the Mac app), shown with any warnings, and only written to disk on "Install".
+const inbox = new Map();   // id → { pkg, name, at }
+const INBOX_TTL_MS = 60 * 60 * 1000;
+
+function receivedFolderFor(title) {
+  const base = String(title || 'Deck').replace(/[/\\:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim()
+    .replace(/^\.+/, '') || 'Deck';
+  return path.join(RECEIVED_DIR, base);
+}
+
+/** Verify a .cue and park it in the inbox. Exported for start.mjs. */
+export function stagePackage(buf, name) {
+  for (const [id, v] of inbox) if (Date.now() - v.at > INBOX_TTL_MS) inbox.delete(id);
+  let pkg;
+  try { pkg = openPackage(buf); }
+  catch (e) {
+    if (e instanceof PackError) throw new HttpError(e.status, e.message);
+    throw new HttpError(400, 'Could not read this file as a CUE deck package');
+  }
+  const id = crypto.randomBytes(9).toString('base64url');
+  inbox.set(id, { pkg, name: String(name || ''), at: Date.now() });
+  return inboxSummary(id);
+}
+
+function inboxSummary(id) {
+  const item = inbox.get(id);
+  if (!item) throw new HttpError(404, 'That package is no longer waiting — open the file again');
+  const { manifest, files, warnings } = item.pkg;
+  const folder = receivedFolderFor(manifest.title);
+  return {
+    id,
+    file: item.name,
+    title: manifest.title,
+    slides: manifest.slides,
+    cueVersion: manifest.cueVersion,
+    exportedAt: manifest.exportedAt,
+    files: files.length,
+    bytes: files.reduce((n, f) => n + f.data.length, 0),
+    warnings,
+    destination: folder.split(path.sep).join('/'),
+    exists: fs.existsSync(path.join(ROOT, folder)),
+  };
+}
+
+/** Write a staged package into ROOT/Received/<title>. mode: 'copy' keeps an
+ *  existing deck of the same name and installs beside it; 'replace' moves the
+ *  existing one to the trash first. */
+async function installPackage(id, mode) {
+  const item = inbox.get(id);
+  if (!item) throw new HttpError(404, 'That package is no longer waiting — open the file again');
+  const { manifest, files } = item.pkg;
+  const folder = receivedFolderFor(manifest.title);
+  let dest = safePath(folder);
+  if (fs.existsSync(dest)) {
+    if (mode === 'replace') {
+      const trash = path.join(ROOT, '.cue-trash');
+      await fsp.mkdir(trash, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      await fsp.rename(dest, path.join(trash, stamp + '__' + path.basename(dest)));
+    } else {
+      let n = 2;
+      while (fs.existsSync(dest + ' (' + n + ')')) n++;
+      dest = dest + ' (' + n + ')';
+    }
+  }
+  try { writePackage(files, dest); }
+  catch (e) {
+    await fsp.rm(dest, { recursive: true, force: true }).catch(() => {});
+    if (e instanceof PackError) throw new HttpError(e.status, e.message);
+    throw e;
+  }
+  inbox.delete(id);
+  return { path: path.relative(ROOT, path.join(dest, ...manifest.deck.split('/'))).split(path.sep).join('/') };
+}
+
 // ----------------------------------------------------------------- serve
 
 /** Inject client script(s) before </body>. deck-stage decks get the full
@@ -729,12 +838,23 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/sync') return syncSubscribe(res, u.searchParams.get('deck') || '');
       if (p === '/api/pdf') return await exportPdf(res, u.searchParams.get('path') || '');
+      if (p === '/api/export-cue') return await exportCue(res, u.searchParams.get('path') || '');
+      if (p.startsWith('/api/inbox/')) return json(res, 200, inboxSummary(p.slice('/api/inbox/'.length)));
+    }
+    if (req.method === 'POST' && p === '/api/inbox') {
+      // Raw .cue bytes; the original file name rides in a header.
+      const buf = await readRaw(req, PACK_LIMITS.totalBytes + 16 * 1024 * 1024);
+      let name = '';
+      try { name = decodeURIComponent(String(req.headers['x-cue-filename'] || '')); } catch {}
+      return json(res, 200, stagePackage(buf, name));
     }
     if (req.method === 'POST') {
       const body = await readBody(req);
       if (p === '/api/sync') { syncPublish(body.deck || '', body.index | 0, body.id || ''); return json(res, 200, { ok: true }); }
       if (p === '/api/cue') { cuePublish(body.deck || '', body.ev || {}, body.id || ''); return json(res, 200, { ok: true }); }
       if (p === '/api/save') return json(res, 200, await saveDeck(body.path, body.stage, body.notes, body.baseMtime));
+      if (p === '/api/inbox/install') return json(res, 200, await installPackage(body.id, body.mode));
+      if (p === '/api/inbox/discard') { inbox.delete(String(body.id || '')); return json(res, 200, { ok: true }); }
       if (p === '/api/new-deck') return json(res, 200, await newDeck(body.name));
       if (p === '/api/duplicate-deck') return json(res, 200, await duplicateDeck(body.path, body.name));
       if (p === '/api/rename-deck') return json(res, 200, await renameDeck(body.path, body.name));

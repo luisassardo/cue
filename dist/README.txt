@@ -50,6 +50,16 @@ is taken every 5 minutes into a .cue-backups folder next to your decks (the last
 20, plus one per day for 30 days).
 
 
+SHARING DECKS
+-------------
+
+  Share     on a deck's card: ··· > Share as .cue file. Send that one file to
+            another instructor (email, drive, chat).
+  Receive   double-click the .cue file, or click Import… in the library (or
+            drag the file onto it). CUE shows what it holds, then installs it
+            in a "Received" folder. Only install decks from people you trust.
+
+
 MAKING NEW DECKS
 ----------------
 
