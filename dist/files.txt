@@ -4,6 +4,7 @@
 server.mjs
 start.mjs
 config.mjs
+cuepack.mjs
 unbundle.mjs
 cue-doctor.mjs
 package.json

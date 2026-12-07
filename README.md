@@ -66,6 +66,23 @@ Two kinds of deck are recognised:
   them. Deep editing is deck-stage-only — the deck keeps its own design and
   controls untouched (the manager only overlays a small, fade-out toolbar).
 
+## Sharing decks with other instructors
+
+Each card's **··· ▸ Share as .cue file** saves one file — the deck, its
+images, fonts and slide engine — to your downloads. Send it any way you like
+(email, a drive, a chat). Whoever receives it double-clicks it, or uses
+**Import…** in the library (or drags it onto the library), and CUE shows what
+the package holds before installing it into a **Received** folder of their
+library.
+
+A `.cue` is an ordinary zip with a `manifest.json` (title, slide count, CUE
+version, a SHA-256 for every file). On import CUE refuses packages with unsafe
+paths, unknown file types or files that don't match the manifest, and warns
+when a deck runs code of its own besides the CUE slide engine — decks are web
+pages, so only install those from people you trust. If you already have a
+deck with that name you can keep both or replace yours (the old one goes to
+`.cue-trash`).
+
 ## Start
 
 - **Native app** — copy `native/cue.conf.example` to
@@ -192,6 +209,7 @@ correctly with no network at all — the same rule `AUTHORING.md` sets for decks
 | `edit-mode.js` | editing layer injected into decks served via the manager |
 | `presenter.js` / `presenter.html` | presenter view, slideshow window, cross-window sync (SSE) |
 | `unbundle.mjs` | import claude.ai single-file bundles (also a CLI) |
+| `cuepack.mjs` | the `.cue` package: zip writer/reader, export, verified import |
 | `config.mjs` | where per-user settings live on each OS |
 | `dist/files.txt` | the one list of files every package ships |
 | `test/` | smoke tests (`node --test`) |

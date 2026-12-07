@@ -100,7 +100,7 @@ final class Server: ObservableObject {
         // Reuse a server that's already up (dev preview, the .command launcher,
         // or a prior run) rather than fighting over the port.
         probe { alreadyUp in
-            if alreadyUp { self.ready = true; self.status = "Ready"; return }
+            if alreadyUp { self.ready = true; self.status = "Ready"; self.flushPendingPackages(); return }
             self.spawn()
         }
     }
@@ -138,12 +138,53 @@ final class Server: ObservableObject {
     private func waitForReady(attempt: Int = 0) {
         guard attempt < 50 else { status = "Server did not respond on port \(SERVER_PORT)."; return }
         probe { up in
-            if up { self.ready = true; self.status = "Ready" }
+            if up { self.ready = true; self.status = "Ready"; self.flushPendingPackages() }
             else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.waitForReady(attempt: attempt + 1) } }
         }
     }
 
     func restart() { stop(); ready = false; status = "Restarting…"; start() }
+
+    // MARK: .cue packages opened from Finder
+
+    /// The library's web view, so an opened .cue can be shown in it.
+    weak var libraryView: WKWebView?
+    private var pendingPackages: [URL] = []
+
+    /// Hand a .cue file to the server's inbox and show the import sheet.
+    /// Files opened before the server is up wait until it is.
+    func openPackage(_ url: URL) {
+        guard ready else { pendingPackages.append(url); return }
+        guard let data = try? Data(contentsOf: url) else { NSSound.beep(); return }
+        var req = URLRequest(url: URL(string: SERVER_ORIGIN + "/api/inbox")!)
+        req.httpMethod = "POST"
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.setValue(url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "deck.cue",
+                     forHTTPHeaderField: "X-CUE-Filename")
+        req.httpBody = data
+        URLSession.shared.dataTask(with: req) { body, resp, _ in
+            let obj = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            DispatchQueue.main.async {
+                if (resp as? HTTPURLResponse)?.statusCode == 200, let id = obj?["id"] as? String,
+                   let target = URL(string: SERVER_ORIGIN + "/?inbox=" + id) {
+                    self.libraryView?.load(URLRequest(url: target))
+                    NSApp.activate(ignoringOtherApps: true)
+                } else {
+                    let a = NSAlert()
+                    a.messageText = "Could not open “\(url.lastPathComponent)”"
+                    a.informativeText = (obj?["error"] as? String) ?? "It is not a CUE deck package."
+                    a.runModal()
+                }
+            }
+        }.resume()
+    }
+
+    fileprivate func flushPendingPackages() {
+        let files = pendingPackages
+        pendingPackages = []
+        // Give the library a moment to load before swapping its URL.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { files.forEach(self.openPackage) }
+    }
     /// Only stop the child WE spawned — never a server someone else is using.
     func stop() { process?.terminate(); process = nil }
 }
@@ -180,6 +221,7 @@ struct WebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let wv = WebFactory.make(coordinator: context.coordinator)
+        Server.shared.libraryView = wv
         wv.load(URLRequest(url: url))
         return wv
     }
@@ -193,7 +235,7 @@ struct WebView: NSViewRepresentable {
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
             guard let url = navigationAction.request.url else { return nil }
-            if url.path == "/api/pdf" {           // a "download", not a window
+            if url.path == "/api/pdf" || url.path == "/api/export-cue" { // a "download", not a window
                 webView.load(URLRequest(url: url)) // triggers navigationResponse → .download
                 return nil
             }
@@ -256,6 +298,18 @@ struct WebView: NSViewRepresentable {
             NSSound.beep()
         }
         private var lastDest: URL?
+
+        // <input type="file"> (Import… in the library) — WKWebView shows no
+        // file picker unless the UI delegate provides one.
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping ([URL]?) -> Void) {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+        }
 
         // JavaScript dialogs — WKWebView drops alert()/confirm()/prompt() unless
         // these are implemented, which is why New deck / Rename / Duplicate /
@@ -324,6 +378,10 @@ struct CueApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) { Server.shared.start() }
+    /// Double-clicked (or dropped on the Dock icon) .cue packages.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for u in urls where u.pathExtension.lowercased() == "cue" { Server.shared.openPackage(u) }
+    }
     func applicationWillTerminate(_ notification: Notification) { Server.shared.stop() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }

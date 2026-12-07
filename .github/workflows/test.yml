@@ -30,7 +30,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build CUE.app (universal, ad-hoc signed)
         run: cd native && SIGN_IDENTITY="-" WORKSHOP_DIR="" ./build.sh
-      - name: Check it is universal
+      - name: Check it is universal and registers .cue files
         run: |
           lipo -info native/CUE.app/Contents/MacOS/CUE | grep -q arm64
           lipo -info native/CUE.app/Contents/MacOS/CUE | grep -q x86_64
+          /usr/libexec/PlistBuddy -c "Print :UTExportedTypeDeclarations:0:UTTypeIdentifier" native/CUE.app/Contents/Info.plist

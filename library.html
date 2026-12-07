@@ -74,6 +74,27 @@
   .toast[data-on] { opacity:1; }
   .toast[data-err] { border-color:#3A1E22; color:var(--cue-danger); }
 
+  /* importing a shared .cue deck */
+  .sheet-back { position:fixed; inset:0; z-index:90; display:flex; align-items:center;
+    justify-content:center; background:rgba(0,0,0,.55); padding:20px; }
+  .sheet { width:min(560px,100%); max-height:86vh; overflow:auto; padding:24px 26px 20px;
+    background:var(--cue-raised-2); border:1px solid var(--cue-line);
+    border-radius:var(--cue-r-lg); box-shadow:0 24px 70px rgba(0,0,0,.6); }
+  .sheet h3 { font-size:17px; font-weight:600; letter-spacing:-.015em; }
+  .sheet .sub { margin-top:6px; color:var(--cue-ink-2); font-size:13px; line-height:1.5; }
+  .sheet .warn { margin-top:14px; padding:11px 13px; border-radius:var(--cue-r-md);
+    border:1px solid var(--cue-line); font-size:13px; line-height:1.45; color:var(--cue-ink-2); }
+  .sheet .warn[data-level="danger"] { border-color:#4A2328; color:var(--cue-ink); }
+  .sheet .warn[data-level="danger"] b { color:var(--cue-danger); }
+  .sheet .warn[data-level="warn"] b { color:var(--cue-warn); }
+  .sheet .warn ul { margin:6px 0 0 18px; font-family:var(--cue-mono); font-size:11.5px;
+    color:var(--cue-ink-3); word-break:break-all; }
+  .sheet .row { display:flex; gap:8px; justify-content:flex-end; margin-top:20px; flex-wrap:wrap; }
+  body.file-over::after { content:'Drop a .cue file to import it'; position:fixed; inset:14px;
+    z-index:95; display:flex; align-items:center; justify-content:center; font-size:16px;
+    color:var(--cue-ink); border:2px dashed var(--cue-line-strong); border-radius:var(--cue-r-lg);
+    background:rgba(0,0,0,.5); pointer-events:none; }
+
   @media (prefers-reduced-motion:reduce){ .toast{transition:none} }
   @media (max-width:760px){ header,main{padding-left:18px;padding-right:18px}
     .grid{grid-template-columns:1fr} }
@@ -85,6 +106,8 @@
   <h1>CUE</h1>
   <span class="count" id="root-label">…</span>
   <span class="grow"></span>
+  <button class="cue-btn" id="import-deck" title="Open a .cue file someone shared with you">Import…</button>
+  <input type="file" id="import-file" accept=".cue" hidden>
   <button class="cue-btn" id="new-deck">New deck</button>
 </header>
 <main>
@@ -121,6 +144,7 @@ function deckUrl(d) { return '/files/' + d.path.split('/').map(encodeURIComponen
 function presenterUrl(d) { return '/__dm/presenter.html?deck=' + encodeURIComponent(d.path); }
 function slideshowUrl(d) { return deckUrl(d) + '?_dmshow=1#1'; }
 function pdfUrl(d) { return '/api/pdf?path=' + encodeURIComponent(d.path); }
+function shareUrl(d) { return '/api/export-cue?path=' + encodeURIComponent(d.path); }
 
 function fmtDate(ms) {
   return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -206,6 +230,12 @@ function card(d) {
   const extra = [];
   const mkMore = (label, fn, cls) => extra.push({ label, fn, cls });
   const addManageButtons = () => {
+    // A .cue file: the deck plus its images and engine, ready to send to
+    // another instructor who has CUE (they double-click it or use Import…).
+    mkMore('Share as .cue file', () => {
+      window.open(shareUrl(d), '_blank');
+      toast('Saving “' + d.title + '.cue” to your downloads');
+    });
     mkMore('Duplicate', async () => {
       const name = prompt('Name for the copy:', d.title + ' copy');
       if (!name) return;
@@ -428,6 +458,96 @@ document.getElementById('new-deck').addEventListener('click', async () => {
     location.href = '/files/' + r.path.split('/').map(encodeURIComponent).join('/');
   } catch (e) { toast(e.message, true); }
 });
+
+// ------------------------------------------------ import a shared deck
+
+const fmtSize = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) n.append(k);
+  return n;
+}
+
+/** Show what a package holds and let the person install or discard it. */
+function showInbox(s) {
+  const close = () => back.remove();
+  const discard = () => { api('/api/inbox/discard', { id: s.id }).catch(() => {}); close(); };
+  const install = async (mode) => {
+    try {
+      const r = await api('/api/inbox/install', { id: s.id, mode });
+      close();
+      toast('Installed in ' + r.path.split('/').slice(0, -1).join('/'));
+      await load();
+    } catch (e) { toast(e.message, true); }
+  };
+  const when = s.exportedAt ? new Date(s.exportedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const facts = [s.slides != null ? s.slides + ' slides' : null, s.files + ' files', fmtSize(s.bytes),
+    when ? 'shared ' + when : null, s.cueVersion ? 'CUE ' + s.cueVersion : null].filter(Boolean).join(' · ');
+  const danger = s.warnings.some((w) => w.level === 'danger');
+  const sheet = el('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Import shared deck' },
+    el('h3', null, 'Import “' + s.title + '”'),
+    el('div', { class: 'sub' }, facts),
+    el('div', { class: 'sub' }, 'It will be added to the ' + s.destination.split('/')[0] + ' folder in your library.'),
+    ...s.warnings.map((w) => el('div', { class: 'warn', 'data-level': w.level },
+      el('b', null, w.level === 'danger' ? 'Check before installing. ' : w.level === 'warn' ? 'Heads up. ' : 'Note. '),
+      w.text,
+      w.items && w.items.length ? el('ul', null, ...w.items.map((i) => el('li', null, i))) : null)),
+    s.exists ? el('div', { class: 'sub' }, 'You already have a deck called “' + s.title + '” there.') : null,
+    el('div', { class: 'row' },
+      el('button', { class: 'cue-btn', onclick: discard }, 'Cancel'),
+      s.exists ? el('button', { class: 'cue-btn', onclick: () => install('replace'), title: 'The current version goes to .cue-trash' }, 'Replace mine') : null,
+      el('button', { class: 'cue-btn' + (danger ? '' : ' cue-act--primary'), onclick: () => install('copy') },
+        s.exists ? 'Keep both' : (danger ? 'Install anyway' : 'Install'))));
+  const back = el('div', { class: 'sheet-back', onclick: (e) => { if (e.target === back) discard(); } }, sheet);
+  back.addEventListener('keydown', (e) => { if (e.key === 'Escape') discard(); });
+  document.body.appendChild(back);
+  sheet.querySelector('.row button:last-child').focus();
+}
+
+async function stageFile(file) {
+  if (!/\.cue$/i.test(file.name)) { toast('That is not a .cue deck file', true); return; }
+  try {
+    const r = await fetch('/api/inbox', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-CUE-Filename': encodeURIComponent(file.name) },
+      body: file,
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    showInbox(data);
+  } catch (e) { toast(e.message, true); }
+}
+
+const importInput = document.getElementById('import-file');
+document.getElementById('import-deck').addEventListener('click', () => importInput.click());
+importInput.addEventListener('change', () => {
+  if (importInput.files[0]) stageFile(importInput.files[0]);
+  importInput.value = '';
+});
+
+// Drag a .cue file from the desktop onto the library. (Card drags are handled
+// above; those carry no files.)
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragover', (e) => { if (!dragDeck && hasFiles(e)) { e.preventDefault(); document.body.classList.add('file-over'); } });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('file-over'); });
+addEventListener('drop', (e) => {
+  document.body.classList.remove('file-over');
+  if (dragDeck || !hasFiles(e)) return;
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f) stageFile(f);
+});
+
+// A double-clicked .cue arrives as /?inbox=<id> (from start.mjs or the Mac app).
+const pending = new URLSearchParams(location.search).get('inbox');
+if (pending) {
+  history.replaceState(null, '', '/');
+  api('/api/inbox/' + encodeURIComponent(pending)).then(showInbox).catch((e) => toast(e.message, true));
+}
 
 load();
 </script>

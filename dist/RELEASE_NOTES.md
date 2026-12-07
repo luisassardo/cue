@@ -1,3 +1,21 @@
+### New in 3.4 — share decks with other instructors
+
+**Share a deck as one file.** On any card, *··· ▸ Share as .cue file* saves
+the deck with its images, fonts and slide engine into a single `.cue` file.
+Send it by email, a drive or chat.
+
+**Open what you receive.** Double-click a `.cue` file (macOS, Windows and
+Linux), click *Import…* in the library, or drag the file onto it. CUE shows
+what the package holds — slides, size, who-made-it version — and installs it
+in a *Received* folder. If you already have that deck you can keep both or
+replace yours (the old one goes to `.cue-trash`).
+
+**Checked before it lands.** CUE refuses packages with unsafe paths, unknown
+file types or files altered after export, and warns when a deck runs code of
+its own besides the CUE slide engine or loads things from the internet.
+
+**Import… works in the Mac app**, which now also shows a file picker.
+
 ### New in 3.3 — ready to hand to other instructors
 
 **The installers work out of the box.** The macOS app in the `.dmg` now finds
