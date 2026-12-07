@@ -7,7 +7,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { REPO, tmpDir, freePort, waitFor } from './helpers.mjs';
 
-const FILES = ['start.mjs', 'server.mjs', 'config.mjs', 'cuepack.mjs', 'unbundle.mjs', 'package.json'];
+// Every module the launcher and server load, as an installed copy would have them.
+const FILES = fs.readdirSync(REPO).filter((f) => f.endsWith('.mjs') || f === 'package.json');
 
 test('starts from a read-only install folder and remembers the decks folder per user', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
   const install = tmpDir('install');
